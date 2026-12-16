@@ -137,6 +137,41 @@ class Drive(private val ctx: Context) {
         }
     }
 
+    fun renameFile(e: Entry, newName: String) {
+        val name = newName.trim()
+        require(name.isNotEmpty()) { "Nama file tidak boleh kosong" }
+        require('/' !in name && '\\' !in name) { "Nama file tidak boleh mengandung garis miring" }
+        val files = list()
+        require(files.any { it == e }) { "File tidak ditemukan" }
+        require(files.none { it.folder == e.folder && it.name == name && it != e }) {
+            "File dengan nama tersebut sudah ada"
+        }
+        save(files.map { if (it == e) it.copy(name = name) else it })
+    }
+
+    fun renameFolder(path: String, newName: String) {
+        val name = newName.trim()
+        require(path.isNotEmpty()) { "Folder utama tidak dapat diganti namanya" }
+        require(name.isNotEmpty()) { "Nama folder tidak boleh kosong" }
+        require('/' !in name && '\\' !in name) { "Nama folder tidak boleh mengandung garis miring" }
+        val files = list()
+        val parent = path.substringBeforeLast('/', "")
+        val newPath = listOf(parent, name).filter { it.isNotEmpty() }.joinToString("/")
+        require(files.any { it.folder == path || it.folder.startsWith("$path/") }) {
+            "Folder tidak ditemukan"
+        }
+        require(files.none { it.folder == newPath || it.folder.startsWith("$newPath/") }) {
+            "Folder dengan nama tersebut sudah ada"
+        }
+        save(files.map {
+            when {
+                it.folder == path -> it.copy(folder = newPath)
+                it.folder.startsWith("$path/") -> it.copy(folder = newPath + it.folder.removePrefix(path))
+                else -> it
+            }
+        })
+    }
+
     fun delete(e: Entry) {
         save(list() - e)
         e.parts.forEach { runCatching { call("deleteMessage", form("message_id" to "${it.msgId}")) } }
