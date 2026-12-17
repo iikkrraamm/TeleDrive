@@ -352,7 +352,11 @@ fun App(drive: Drive, scope: CoroutineScope, shared: List<Uri>, onSharedDone: ()
         }
     }
 
-    viewing?.let { e -> MediaViewer(drive, e) { viewing = null } }
+    viewing?.let { e ->
+        val gallery = (if (query.isBlank()) files.filter { it.folder == folder } else files.filter { it.name.contains(query, ignoreCase = true) })
+            .filter { kindOf(it.name) == Kind.IMAGE }.sortedBy { it.name.lowercase() }
+        MediaViewer(drive, e, gallery) { viewing = null }
+    }
 
     renameFile?.let { e ->
         RenameDialog(

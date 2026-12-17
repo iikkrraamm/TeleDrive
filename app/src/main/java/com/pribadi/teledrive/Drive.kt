@@ -249,7 +249,11 @@ class Drive(private val ctx: Context) {
     }
 
     // Unduh ke cache untuk pratinjau gambar; dipakai ulang kalau sudah ada
-    fun preview(e: Entry, progress: (String) -> Unit): File {
+    private val locks = java.util.concurrent.ConcurrentHashMap<Long, Any>()
+
+    fun preview(e: Entry, progress: (String) -> Unit): File = synchronized(locks.getOrPut(e.id) { Any() }) { cached(e, progress) }
+
+    private fun cached(e: Entry, progress: (String) -> Unit): File {
         val dir = File(ctx.cacheDir, "preview").apply { mkdirs() }
         val f = File(dir, "${e.parts.first().msgId}_${e.size}")
         if (f.exists() && f.length() == e.size) { f.setLastModified(System.currentTimeMillis()); return f }
