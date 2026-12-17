@@ -1,6 +1,8 @@
 package com.pribadi.teledrive
 
 import android.os.Bundle
+import android.net.Uri
+import android.content.Intent
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -102,11 +104,31 @@ import kotlinx.coroutines.withContext
 import java.util.Locale
 
 class MainActivity : ComponentActivity() {
+    private var shared by mutableStateOf<List<Uri>>(emptyList())
+
+    // File yang dikirim lewat menu Bagikan; hanya content:// dari aplikasi lain
+    @Suppress("DEPRECATION")
+    private fun receive(i: Intent) {
+        if (i.flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY != 0) return
+        val uris: List<Uri> = when (i.action) {
+            Intent.ACTION_SEND -> listOfNotNull(i.getParcelableExtra<Uri>(Intent.EXTRA_STREAM))
+            Intent.ACTION_SEND_MULTIPLE -> i.getParcelableArrayListExtra<Uri>(Intent.EXTRA_STREAM).orEmpty()
+            else -> return
+        }
+        shared = uris.filter { it.scheme == "content" && it.authority?.startsWith(packageName) != true }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        receive(intent)
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
         val drive = Drive(applicationContext)
-        setContent { TeleTheme { App(drive, lifecycleScope) } }
+        if (savedInstanceState == null) receive(intent)
+        setContent { TeleTheme { App(drive, lifecycleScope, shared) { shared = emptyList() } } }
     }
 }
 
@@ -131,7 +153,8 @@ private fun tintFor(ext: String): Color = when (ext.lowercase()) {
 }
 
 @Composable
-fun App(drive: Drive, scope: CoroutineScope) {
+fun App(drive: Drive, scope: CoroutineScope, shared: List<Uri>, onSharedDone: () -> Unit) {
+    var moving by remember { mutableStateOf<Entry?>(null) }
     var ready by remember { mutableStateOf(drive.prefs.contains("token")) }
     var unlocked by remember { mutableStateOf(drive.unlocked) }
     var files by remember { mutableStateOf(drive.list()) }
@@ -219,6 +242,7 @@ fun App(drive: Drive, scope: CoroutineScope) {
                 onDelete = { e -> if (!busy) toDelete = e },
                 onRenameFile = { e -> if (!busy) renameFile = e },
                 onOpen = { e -> viewing = e },
+                onMove = { e -> if (!busy) moving = e },
                 onRenameFolder = { p -> if (!busy) renameFolder = p },
             )
         }
@@ -274,6 +298,22 @@ fun App(drive: Drive, scope: CoroutineScope) {
         )
     }
 
+    moving?.let { e ->
+        FolderDialog("Pindahkan ${e.name}", "Pindahkan", files, e.folder, { moving = null }) { to ->
+            moving = null
+            if (to != e.folder) run("Memindahkan…") { drive.move(e, to) }
+        }
+    }
+
+    if (shared.isNotEmpty() && ready && unlocked && !busy) {
+        FolderDialog("Unggah ${shared.size} file ke", "Unggah", files, folder, onSharedDone) { to ->
+            val uris = shared
+            onSharedDone()
+            folder = to
+            run("Menyiapkan unggahan…") { p -> uris.forEach { drive.upload(it, to, p) } }
+        }
+    }
+
     viewing?.let { e -> MediaViewer(drive, e) { viewing = null } }
 
     renameFile?.let { e ->
@@ -297,6 +337,38 @@ fun App(drive: Drive, scope: CoroutineScope) {
             onConfirm = { n -> renameFolder = null; run("Mengganti nama…") { drive.renameFolder(path, n) } },
         )
     }
+}
+
+@Composable
+private fun FolderDialog(
+    title: String, action: String, files: List<Entry>, start: String,
+    onDismiss: () -> Unit, onConfirm: (String) -> Unit,
+) {
+    var chosen by remember { mutableStateOf(start) }
+    var sub by remember { mutableStateOf("") }
+    val folders = (files.map { it.folder } + start + "").flatMap { f ->
+        val p = f.split('/')
+        p.indices.map { p.take(it + 1).joinToString("/") } + ""
+    }.distinct().sorted()
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(title) },
+        text = {
+            Column(Modifier.verticalScroll(rememberScrollState())) {
+                folders.forEach { f ->
+                    Text(
+                        (if (f == chosen) "●  " else "○  ") + if (f.isEmpty()) "Drive" else f,
+                        Modifier.fillMaxWidth().clickable { chosen = f }.padding(vertical = 10.dp),
+                    )
+                }
+                OutlinedTextField(sub, { sub = it.replace("/", "") }, singleLine = true, label = { Text("Subfolder baru (opsional)") })
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = { onConfirm(listOf(chosen, sub.trim()).filter { it.isNotEmpty() }.joinToString("/")) }) { Text(action) }
+        },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("Batal") } },
+    )
 }
 
 @Composable
@@ -336,6 +408,7 @@ private fun Explorer(
     onFolder: (String) -> Unit, onQuery: (String) -> Unit, onNewFolder: () -> Unit,
     onDownload: (Entry) -> Unit, onDelete: (Entry) -> Unit,
     onRenameFile: (Entry) -> Unit, onRenameFolder: (String) -> Unit, onOpen: (Entry) -> Unit,
+    onMove: (Entry) -> Unit,
 ) {
     val scheme = MaterialTheme.colorScheme
     Column(Modifier.fillMaxSize().padding(pad)) {
@@ -394,7 +467,7 @@ private fun Explorer(
                     (slideOutHorizontally(tween(200)) { -it / 6 * dir } + fadeOut(tween(140)))
             },
             label = "folder",
-        ) { f -> FileList(files, f, query, onFolder, onDownload, onDelete, onRenameFile, onRenameFolder, onOpen) }
+        ) { f -> FileList(files, f, query, onFolder, onDownload, onDelete, onRenameFile, onRenameFolder, onOpen, onMove) }
     }
 }
 
@@ -453,6 +526,7 @@ private fun FileList(
     files: List<Entry>, folder: String, query: String,
     onFolder: (String) -> Unit, onDownload: (Entry) -> Unit, onDelete: (Entry) -> Unit,
     onRenameFile: (Entry) -> Unit, onRenameFolder: (String) -> Unit, onOpen: (Entry) -> Unit,
+    onMove: (Entry) -> Unit,
 ) {
     val searching = query.isNotBlank()
     val prefix = if (folder.isEmpty()) "" else "$folder/"
@@ -499,13 +573,13 @@ private fun FileList(
             }
         }
         items(shown, key = { "f:${it.folder}/${it.name}/${it.parts.firstOrNull()?.msgId}" }) { e ->
-            FileRow(e, showPath = searching, onDownload = onDownload, onDelete = onDelete, onRename = onRenameFile, onOpen = onOpen)
+            FileRow(e, showPath = searching, onDownload = onDownload, onDelete = onDelete, onRename = onRenameFile, onOpen = onOpen, onMove = onMove)
         }
     }
 }
 
 @Composable
-private fun FileRow(e: Entry, showPath: Boolean, onDownload: (Entry) -> Unit, onDelete: (Entry) -> Unit, onRename: (Entry) -> Unit, onOpen: (Entry) -> Unit) {
+private fun FileRow(e: Entry, showPath: Boolean, onDownload: (Entry) -> Unit, onDelete: (Entry) -> Unit, onRename: (Entry) -> Unit, onOpen: (Entry) -> Unit, onMove: (Entry) -> Unit) {
     var menu by remember { mutableStateOf(false) }
     val ext = e.name.substringAfterLast('.', "").take(4).uppercase()
     val tint = tintFor(ext)
@@ -536,6 +610,7 @@ private fun FileRow(e: Entry, showPath: Boolean, onDownload: (Entry) -> Unit, on
                 onClick = { menu = false; onOpen(e) },
             )
             DropdownMenuItem(text = { Text("Ganti nama") }, onClick = { menu = false; onRename(e) })
+            DropdownMenuItem(text = { Text("Pindahkan") }, onClick = { menu = false; onMove(e) })
             DropdownMenuItem(text = { Text("Unduh") }, onClick = { menu = false; onDownload(e) })
             DropdownMenuItem(
                 text = { Text("Hapus", color = MaterialTheme.colorScheme.primary) },

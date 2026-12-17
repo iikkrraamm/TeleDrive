@@ -268,6 +268,12 @@ class Drive(private val ctx: Context) {
         return f
     }
 
+    fun move(e: Entry, to: String) {
+        val all = list()
+        check(all.none { it.folder == to && it.name == e.name }) { "Sudah ada file bernama ${e.name} di folder itu" }
+        save(all.map { if (it == e) it.copy(folder = to) else it })
+    }
+
     fun rename(e: Entry, newName: String) {
         save(list().map { if (it == e) it.copy(name = newName) else it })
     }
