@@ -268,10 +268,19 @@ class Drive(private val ctx: Context) {
         return f
     }
 
-    fun move(e: Entry, to: String) {
+    fun move(items: List<Entry>, to: String) {
         val all = list()
-        check(all.none { it.folder == to && it.name == e.name }) { "Sudah ada file bernama ${e.name} di folder itu" }
-        save(all.map { if (it == e) it.copy(folder = to) else it })
+        val moving = items.filter { it.folder != to }
+        if (moving.isEmpty()) return
+        val names = all.filter { it.folder == to }.map { it.name } + moving.map { it.name }
+        val dup = names.groupBy { it }.filter { it.value.size > 1 }.keys
+        check(dup.isEmpty()) { "Nama bentrok di folder tujuan: ${dup.first()}" }
+        save(all.map { if (it in moving) it.copy(folder = to) else it })
+    }
+
+    fun delete(items: List<Entry>) {
+        save(list() - items.toSet())
+        items.flatMap { it.parts }.forEach { runCatching { call("deleteMessage", form("message_id" to "${it.msgId}")) } }
     }
 
     fun rename(e: Entry, newName: String) {

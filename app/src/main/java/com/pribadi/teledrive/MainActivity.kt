@@ -1,6 +1,11 @@
 package com.pribadi.teledrive
 
 import android.os.Bundle
+import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.material3.Checkbox
+import androidx.compose.runtime.CompositionLocalProvider
 import android.net.Uri
 import android.content.Intent
 import androidx.activity.ComponentActivity
@@ -154,7 +159,9 @@ private fun tintFor(ext: String): Color = when (ext.lowercase()) {
 
 @Composable
 fun App(drive: Drive, scope: CoroutineScope, shared: List<Uri>, onSharedDone: () -> Unit) {
-    var moving by remember { mutableStateOf<Entry?>(null) }
+    var moving by remember { mutableStateOf<List<Entry>?>(null) }
+    var deletingMany by remember { mutableStateOf(false) }
+    val sel = remember { Selection() }
     var ready by remember { mutableStateOf(drive.prefs.contains("token")) }
     var unlocked by remember { mutableStateOf(drive.unlocked) }
     var files by remember { mutableStateOf(drive.list()) }
@@ -198,11 +205,23 @@ fun App(drive: Drive, scope: CoroutineScope, shared: List<Uri>, onSharedDone: ()
         if (query.isNotEmpty()) query = "" else folder = parentOf(folder)
     }
 
+    BackHandler(enabled = sel.active) { sel.ids = emptySet() }
+    LaunchedEffect(folder, query) { sel.ids = emptySet() }
+
+    CompositionLocalProvider(LocalSelection provides sel) {
     Scaffold(
+        bottomBar = {
+            if (sel.active) SelectionBar(
+                sel,
+                if (query.isBlank()) files.filter { it.folder == folder } else files.filter { it.name.contains(query, ignoreCase = true) },
+                onMove = { if (!busy) moving = files.filter { it.id in sel.ids } },
+                onDelete = { if (!busy) deletingMany = true },
+            )
+        },
         containerColor = MaterialTheme.colorScheme.background,
         snackbarHost = { SnackbarHost(snackbar) },
         floatingActionButton = {
-            if (ready && unlocked) ExtendedFloatingActionButton(
+            if (ready && unlocked && !sel.active) ExtendedFloatingActionButton(
                 onClick = { if (!busy) pick.launch(arrayOf("*/*")) },
                 icon = { Icon(Icons.Default.Add, contentDescription = null) },
                 text = { Text("Unggah", fontWeight = FontWeight.Medium) },
@@ -242,10 +261,12 @@ fun App(drive: Drive, scope: CoroutineScope, shared: List<Uri>, onSharedDone: ()
                 onDelete = { e -> if (!busy) toDelete = e },
                 onRenameFile = { e -> if (!busy) renameFile = e },
                 onOpen = { e -> viewing = e },
-                onMove = { e -> if (!busy) moving = e },
+                onMove = { e -> if (!busy) moving = listOf(e) },
                 onRenameFolder = { p -> if (!busy) renameFolder = p },
             )
         }
+    }
+
     }
 
     toDelete?.let { e ->
@@ -298,15 +319,32 @@ fun App(drive: Drive, scope: CoroutineScope, shared: List<Uri>, onSharedDone: ()
         )
     }
 
-    moving?.let { e ->
-        FolderDialog("Pindahkan ${e.name}", "Pindahkan", files, e.folder, { moving = null }) { to ->
+    moving?.let { items ->
+        FolderSheet(if (items.size == 1) "Pindahkan ${items[0].name}" else "Pindahkan ${items.size} file",
+            "Pindahkan ke sini", files, folder, { moving = null }) { to ->
             moving = null
-            if (to != e.folder) run("Memindahkan…") { drive.move(e, to) }
+            sel.ids = emptySet()
+            run("Memindahkan…") { drive.move(items, to) }
         }
     }
 
+    if (deletingMany) AlertDialog(
+        onDismissRequest = { deletingMany = false },
+        title = { Text("Hapus ${sel.ids.size} file?") },
+        text = { Text("File juga akan dihapus dari channel Telegram.") },
+        confirmButton = {
+            TextButton(onClick = {
+                val items = files.filter { it.id in sel.ids }
+                deletingMany = false
+                sel.ids = emptySet()
+                run("Menghapus ${items.size} file…") { drive.delete(items) }
+            }) { Text("Hapus") }
+        },
+        dismissButton = { TextButton(onClick = { deletingMany = false }) { Text("Batal") } },
+    )
+
     if (shared.isNotEmpty() && ready && unlocked && !busy) {
-        FolderDialog("Unggah ${shared.size} file ke", "Unggah", files, folder, onSharedDone) { to ->
+        FolderSheet("Unggah ${shared.size} file ke", "Unggah", files, folder, onSharedDone) { to ->
             val uris = shared
             onSharedDone()
             folder = to
@@ -337,38 +375,6 @@ fun App(drive: Drive, scope: CoroutineScope, shared: List<Uri>, onSharedDone: ()
             onConfirm = { n -> renameFolder = null; run("Mengganti nama…") { drive.renameFolder(path, n) } },
         )
     }
-}
-
-@Composable
-private fun FolderDialog(
-    title: String, action: String, files: List<Entry>, start: String,
-    onDismiss: () -> Unit, onConfirm: (String) -> Unit,
-) {
-    var chosen by remember { mutableStateOf(start) }
-    var sub by remember { mutableStateOf("") }
-    val folders = (files.map { it.folder } + start + "").flatMap { f ->
-        val p = f.split('/')
-        p.indices.map { p.take(it + 1).joinToString("/") } + ""
-    }.distinct().sorted()
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = { Text(title) },
-        text = {
-            Column(Modifier.verticalScroll(rememberScrollState())) {
-                folders.forEach { f ->
-                    Text(
-                        (if (f == chosen) "●  " else "○  ") + if (f.isEmpty()) "Drive" else f,
-                        Modifier.fillMaxWidth().clickable { chosen = f }.padding(vertical = 10.dp),
-                    )
-                }
-                OutlinedTextField(sub, { sub = it.replace("/", "") }, singleLine = true, label = { Text("Subfolder baru (opsional)") })
-            }
-        },
-        confirmButton = {
-            TextButton(onClick = { onConfirm(listOf(chosen, sub.trim()).filter { it.isNotEmpty() }.joinToString("/")) }) { Text(action) }
-        },
-        dismissButton = { TextButton(onClick = onDismiss) { Text("Batal") } },
-    )
 }
 
 @Composable
@@ -543,7 +549,8 @@ private fun FileList(
         )
         return
     }
-    LazyColumn(contentPadding = PaddingValues(start = 8.dp, end = 8.dp, top = 4.dp, bottom = 104.dp)) {
+    val list = rememberLazyListState()
+    LazyColumn(state = list, modifier = Modifier.fillMaxSize().twoFingerSelect(list, shown, subs.size, LocalSelection.current), contentPadding = PaddingValues(start = 8.dp, end = 8.dp, top = 4.dp, bottom = 104.dp)) {
         items(subs, key = { "d:$it" }) { s ->
             val path = prefix + s
             val count = files.count { it.folder == path || it.folder.startsWith("$path/") }
@@ -578,6 +585,7 @@ private fun FileList(
     }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun FileRow(e: Entry, showPath: Boolean, onDownload: (Entry) -> Unit, onDelete: (Entry) -> Unit, onRename: (Entry) -> Unit, onOpen: (Entry) -> Unit, onMove: (Entry) -> Unit) {
     var menu by remember { mutableStateOf(false) }
@@ -585,9 +593,16 @@ private fun FileRow(e: Entry, showPath: Boolean, onDownload: (Entry) -> Unit, on
     val tint = tintFor(ext)
     val kind = kindOf(e.name)
     val meta = formatSize(e.size) + if (showPath) ", di /${e.folder}" else ""
+    val sel = LocalSelection.current
+    val checked = e.id in sel.ids
     Box {
         Row(
-            Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp)).clickable { if (kind == Kind.OTHER) menu = true else onOpen(e) }
+            Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp))
+                .background(if (checked) MaterialTheme.colorScheme.primaryContainer else Color.Transparent)
+                .combinedClickable(
+                    onLongClick = { sel.toggle(e.id) },
+                    onClick = { if (sel.active) sel.toggle(e.id) else if (kind == Kind.OTHER) menu = true else onOpen(e) },
+                )
                 .padding(start = 12.dp, top = 10.dp, bottom = 10.dp, end = 4.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
@@ -597,6 +612,7 @@ private fun FileRow(e: Entry, showPath: Boolean, onDownload: (Entry) -> Unit, on
                 Text(e.name, style = MaterialTheme.typography.bodyLarge, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 Text(meta, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
+            if (sel.active) Checkbox(checked, onCheckedChange = { sel.toggle(e.id) }) else
             IconButton(onClick = { menu = true }) {
                 Icon(Icons.Default.MoreVert, contentDescription = "Opsi", tint = MaterialTheme.colorScheme.onSurfaceVariant)
             }
