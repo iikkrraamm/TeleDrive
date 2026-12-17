@@ -1,6 +1,8 @@
 package com.pribadi.teledrive
 
 import android.os.Bundle
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.boundsInRoot
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.lazy.rememberLazyListState
@@ -269,6 +271,12 @@ fun App(drive: Drive, scope: CoroutineScope, shared: List<Uri>, onSharedDone: ()
 
     }
 
+    viewing?.let { e ->
+        val gallery = (if (query.isBlank()) files.filter { it.folder == folder } else files.filter { it.name.contains(query, ignoreCase = true) })
+            .filter { kindOf(it.name) == Kind.IMAGE }.sortedBy { it.name.lowercase() }
+        MediaViewer(drive, e, gallery) { viewing = null }
+    }
+
     toDelete?.let { e ->
         AlertDialog(
             onDismissRequest = { toDelete = null },
@@ -352,11 +360,6 @@ fun App(drive: Drive, scope: CoroutineScope, shared: List<Uri>, onSharedDone: ()
         }
     }
 
-    viewing?.let { e ->
-        val gallery = (if (query.isBlank()) files.filter { it.folder == folder } else files.filter { it.name.contains(query, ignoreCase = true) })
-            .filter { kindOf(it.name) == Kind.IMAGE }.sortedBy { it.name.lowercase() }
-        MediaViewer(drive, e, gallery) { viewing = null }
-    }
 
     renameFile?.let { e ->
         RenameDialog(
@@ -603,6 +606,7 @@ private fun FileRow(e: Entry, showPath: Boolean, onDownload: (Entry) -> Unit, on
         Row(
             Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp))
                 .background(if (checked) MaterialTheme.colorScheme.primaryContainer else Color.Transparent)
+                .onGloballyPositioned { tileBounds[e.id] = it.boundsInRoot() }
                 .combinedClickable(
                     onLongClick = { sel.toggle(e.id) },
                     onClick = { if (sel.active) sel.toggle(e.id) else if (kind == Kind.OTHER) menu = true else onOpen(e) },
