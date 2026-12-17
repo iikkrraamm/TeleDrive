@@ -137,6 +137,22 @@ class Drive(private val ctx: Context) {
         }
     }
 
+    fun rename(e: Entry, newName: String) {
+        save(list().map { if (it == e) it.copy(name = newName) else it })
+    }
+
+    fun renameFolder(path: String, newName: String) {
+        val parent = path.substringBeforeLast('/', "")
+        val target = if (parent.isEmpty()) newName else "$parent/$newName"
+        save(list().map {
+            when {
+                it.folder == path -> it.copy(folder = target)
+                it.folder.startsWith("$path/") -> it.copy(folder = target + it.folder.removePrefix(path))
+                else -> it
+            }
+        })
+    }
+
     fun delete(e: Entry) {
         save(list() - e)
         e.parts.forEach { runCatching { call("deleteMessage", form("message_id" to "${it.msgId}")) } }
