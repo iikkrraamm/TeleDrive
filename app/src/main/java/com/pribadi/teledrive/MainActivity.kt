@@ -141,6 +141,7 @@ fun App(drive: Drive, scope: CoroutineScope) {
     var toDelete by remember { mutableStateOf<Entry?>(null) }
     var newFolderDialog by remember { mutableStateOf(false) }
     var renameFile by remember { mutableStateOf<Entry?>(null) }
+    var viewing by remember { mutableStateOf<Entry?>(null) }
     var renameFolder by remember { mutableStateOf<String?>(null) }
     val snackbar = remember { SnackbarHostState() }
     val busy = progress != null
@@ -203,6 +204,7 @@ fun App(drive: Drive, scope: CoroutineScope) {
                 onDownload = { e -> if (!busy) { target = e; create.launch(e.name) } },
                 onDelete = { e -> if (!busy) toDelete = e },
                 onRenameFile = { e -> if (!busy) renameFile = e },
+                onOpen = { e -> viewing = e },
                 onRenameFolder = { p -> if (!busy) renameFolder = p },
             )
         }
@@ -257,6 +259,8 @@ fun App(drive: Drive, scope: CoroutineScope) {
             containerColor = MaterialTheme.colorScheme.surface,
         )
     }
+
+    viewing?.let { e -> MediaViewer(drive, e) { viewing = null } }
 
     renameFile?.let { e ->
         RenameDialog(
@@ -358,7 +362,7 @@ private fun Explorer(
     pad: PaddingValues, files: List<Entry>, folder: String, query: String, progress: String?,
     onFolder: (String) -> Unit, onQuery: (String) -> Unit, onNewFolder: () -> Unit,
     onDownload: (Entry) -> Unit, onDelete: (Entry) -> Unit,
-    onRenameFile: (Entry) -> Unit, onRenameFolder: (String) -> Unit,
+    onRenameFile: (Entry) -> Unit, onRenameFolder: (String) -> Unit, onOpen: (Entry) -> Unit,
 ) {
     val scheme = MaterialTheme.colorScheme
     Column(Modifier.fillMaxSize().padding(pad)) {
@@ -417,7 +421,7 @@ private fun Explorer(
                     (slideOutHorizontally(tween(200)) { -it / 6 * dir } + fadeOut(tween(140)))
             },
             label = "folder",
-        ) { f -> FileList(files, f, query, onFolder, onDownload, onDelete, onRenameFile, onRenameFolder) }
+        ) { f -> FileList(files, f, query, onFolder, onDownload, onDelete, onRenameFile, onRenameFolder, onOpen) }
     }
 }
 
@@ -475,7 +479,7 @@ private fun Crumb(label: String, current: Boolean, onClick: () -> Unit) {
 private fun FileList(
     files: List<Entry>, folder: String, query: String,
     onFolder: (String) -> Unit, onDownload: (Entry) -> Unit, onDelete: (Entry) -> Unit,
-    onRenameFile: (Entry) -> Unit, onRenameFolder: (String) -> Unit,
+    onRenameFile: (Entry) -> Unit, onRenameFolder: (String) -> Unit, onOpen: (Entry) -> Unit,
 ) {
     val searching = query.isNotBlank()
     val prefix = if (folder.isEmpty()) "" else "$folder/"
@@ -522,20 +526,21 @@ private fun FileList(
             }
         }
         items(shown, key = { "f:${it.folder}/${it.name}/${it.parts.firstOrNull()?.msgId}" }) { e ->
-            FileRow(e, showPath = searching, onDownload = onDownload, onDelete = onDelete, onRename = onRenameFile)
+            FileRow(e, showPath = searching, onDownload = onDownload, onDelete = onDelete, onRename = onRenameFile, onOpen = onOpen)
         }
     }
 }
 
 @Composable
-private fun FileRow(e: Entry, showPath: Boolean, onDownload: (Entry) -> Unit, onDelete: (Entry) -> Unit, onRename: (Entry) -> Unit) {
+private fun FileRow(e: Entry, showPath: Boolean, onDownload: (Entry) -> Unit, onDelete: (Entry) -> Unit, onRename: (Entry) -> Unit, onOpen: (Entry) -> Unit) {
     var menu by remember { mutableStateOf(false) }
     val ext = e.name.substringAfterLast('.', "").take(4).uppercase()
     val tint = tintFor(ext)
+    val kind = kindOf(e.name)
     val meta = formatSize(e.size) + if (showPath) ", di /${e.folder}" else ""
     Box {
         Row(
-            Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp)).clickable { menu = true }
+            Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp)).clickable { if (kind == Kind.OTHER) menu = true else onOpen(e) }
                 .padding(start = 12.dp, top = 10.dp, bottom = 10.dp, end = 4.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
@@ -553,6 +558,10 @@ private fun FileRow(e: Entry, showPath: Boolean, onDownload: (Entry) -> Unit, on
             expanded = menu, onDismissRequest = { menu = false },
             shape = RoundedCornerShape(16.dp), containerColor = MaterialTheme.colorScheme.surface,
         ) {
+            if (kind != Kind.OTHER) DropdownMenuItem(
+                text = { Text(if (kind == Kind.IMAGE) "Buka" else "Putar") },
+                onClick = { menu = false; onOpen(e) },
+            )
             DropdownMenuItem(text = { Text("Ganti nama") }, onClick = { menu = false; onRename(e) })
             DropdownMenuItem(text = { Text("Unduh") }, onClick = { menu = false; onDownload(e) })
             DropdownMenuItem(
