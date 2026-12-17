@@ -190,8 +190,8 @@ fun App(drive: Drive, scope: CoroutineScope) {
         },
     ) { pad ->
         if (!ready) {
-            Setup(pad) { token, chat ->
-                drive.prefs.edit().putString("token", token.trim()).putString("chat", chat.trim()).apply()
+            Onboarding(pad, drive) { token, chat ->
+                drive.prefs.edit().putString("token", token).putString("chat", chat).apply()
                 ready = true
                 run("Memulihkan daftar file…") { drive.restore() }
             }
@@ -314,47 +314,6 @@ private fun RenameDialog(
         dismissButton = { TextButton(onClick = onDismiss) { Text("Batal") } },
         containerColor = MaterialTheme.colorScheme.surface,
     )
-}
-
-@Composable
-private fun Setup(pad: PaddingValues, onSave: (String, String) -> Unit) {
-    var token by remember { mutableStateOf("") }
-    var chat by remember { mutableStateOf("") }
-    Column(
-        Modifier.fillMaxSize().padding(pad).imePadding().verticalScroll(rememberScrollState())
-            .padding(horizontal = 24.dp, vertical = 48.dp),
-    ) {
-        Box(
-            Modifier.size(56.dp).clip(RoundedCornerShape(18.dp)).background(MaterialTheme.colorScheme.primaryContainer),
-            contentAlignment = Alignment.Center,
-        ) { FolderGlyph(MaterialTheme.colorScheme.primary, Modifier.size(28.dp)) }
-        Spacer(Modifier.height(24.dp))
-        Text("Hubungkan ke Telegram", style = MaterialTheme.typography.headlineMedium)
-        Spacer(Modifier.height(8.dp))
-        Text(
-            "File kamu disimpan di channel Telegram milikmu sendiri. Masukkan token bot dan ID channel-nya.",
-            style = MaterialTheme.typography.bodyLarge,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-        )
-        Spacer(Modifier.height(28.dp))
-        OutlinedTextField(
-            value = token, onValueChange = { token = it }, label = { Text("Token bot") },
-            singleLine = true, visualTransformation = PasswordVisualTransformation(),
-            shape = RoundedCornerShape(16.dp), modifier = Modifier.fillMaxWidth(),
-        )
-        Spacer(Modifier.height(12.dp))
-        OutlinedTextField(
-            value = chat, onValueChange = { chat = it }, label = { Text("ID channel (-100…)") },
-            singleLine = true, shape = RoundedCornerShape(16.dp), modifier = Modifier.fillMaxWidth(),
-        )
-        Spacer(Modifier.height(24.dp))
-        Button(
-            onClick = { onSave(token, chat) },
-            enabled = token.isNotBlank() && chat.isNotBlank(),
-            shape = RoundedCornerShape(26.dp),
-            modifier = Modifier.fillMaxWidth().height(52.dp),
-        ) { Text("Simpan dan mulai", fontWeight = FontWeight.Medium) }
-    }
 }
 
 @Composable
@@ -598,7 +557,7 @@ private fun EmptyState(title: String, hint: String) {
 }
 
 @Composable
-private fun FolderGlyph(color: Color, modifier: Modifier = Modifier) {
+fun FolderGlyph(color: Color, modifier: Modifier = Modifier) {
     Canvas(modifier) {
         val r = CornerRadius(size.width * 0.12f)
         drawRoundRect(color, Offset(0f, size.height * 0.12f), Size(size.width * 0.45f, size.height * 0.3f), r)

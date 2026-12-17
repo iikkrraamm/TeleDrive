@@ -17,6 +17,8 @@ import java.util.concurrent.TimeUnit
 internal const val CHUNK = 19 * 1024 * 1024
 
 data class Part(val fileId: String, val msgId: Long)
+data class BotInfo(val id: Long, val username: String, val name: String)
+data class ChatInfo(val id: Long, val title: String, val type: String, val username: String?)
 data class Entry(val name: String, val folder: String, val size: Long, val parts: List<Part>)
 
 class Drive(private val ctx: Context) {
@@ -135,6 +137,53 @@ class Drive(private val ctx: Context) {
                 progress("Mengunduh ${e.name}, bagian ${i + 1}/${e.parts.size}")
                 out.write(fetch(p.fileId))
             }
+        }
+    }
+
+    // Panggilan API dengan token eksplisit (dipakai saat setup, sebelum token disimpan)
+    private fun api(token: String, method: String, vararg p: Pair<String, String>): JSONObject {
+        val body = FormBody.Builder().apply { p.forEach { add(it.first, it.second) } }.build()
+        val req = Request.Builder().url("https://api.telegram.org/bot$token/$method").post(body).build()
+        val json = http.newCall(req).execute().use { JSONObject(it.body!!.string()) }
+        if (!json.getBoolean("ok")) error(json.optString("description"))
+        return json
+    }
+
+    fun checkBot(token: String): BotInfo {
+        val r = api(token, "getMe").getJSONObject("result")
+        return BotInfo(r.getLong("id"), r.getString("username"), r.optString("first_name"))
+    }
+
+    // Channel/grup tempat bot baru saja ditambahkan atau tempat ada pesan baru (update 24 jam terakhir)
+    fun findChats(token: String): List<ChatInfo> {
+        val res = api(
+            token, "getUpdates", "timeout" to "0", "limit" to "100",
+            "allowed_updates" to "[\"my_chat_member\",\"channel_post\"]",
+        ).getJSONArray("result")
+        val found = LinkedHashMap<Long, ChatInfo>()
+        for (i in 0 until res.length()) {
+            val u = res.getJSONObject(i)
+            val m = u.optJSONObject("my_chat_member")
+            val chat = m?.optJSONObject("chat") ?: u.optJSONObject("channel_post")?.optJSONObject("chat") ?: continue
+            val type = chat.optString("type")
+            if (type != "channel" && type != "supergroup" && type != "group") continue
+            val id = chat.getLong("id")
+            val status = m?.optJSONObject("new_chat_member")?.optString("status")
+            if (status == "left" || status == "kicked") { found.remove(id); continue }
+            found[id] = ChatInfo(id, chat.optString("title", "Tanpa nama"), type, chat.optString("username").ifEmpty { null })
+        }
+        return found.values.toList().asReversed()
+    }
+
+    fun verifyChat(token: String, botId: Long, chatId: Long) {
+        val m = api(token, "getChatMember", "chat_id" to "$chatId", "user_id" to "$botId").getJSONObject("result")
+        val st = m.optString("status")
+        if (st != "administrator" && st != "creator") error("Bot belum menjadi admin di channel ini.")
+        if (st == "administrator") {
+            fun lacks(k: String) = m.has(k) && !m.getBoolean(k)
+            if (lacks("can_post_messages")) error("Beri bot izin Posting pesan.")
+            if (lacks("can_edit_messages") || lacks("can_delete_messages"))
+                error("Beri bot izin Edit pesan dan Hapus pesan.")
         }
     }
 
