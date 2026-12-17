@@ -9,13 +9,16 @@ import okhttp3.RequestBody.Companion.toRequestBody
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
+import java.io.IOException
 import java.io.InputStream
 import java.util.concurrent.TimeUnit
 
 // Bot API hanya bisa mengunduh maks. 20 MB, jadi file dipecah per 19 MB
-private const val CHUNK = 19 * 1024 * 1024
+internal const val CHUNK = 19 * 1024 * 1024
 
 data class Part(val fileId: String, val msgId: Long)
+data class BotInfo(val id: Long, val username: String, val name: String)
+data class ChatInfo(val id: Long, val title: String, val type: String, val username: String?)
 data class Entry(val name: String, val folder: String, val size: Long, val parts: List<Part>)
 
 class Drive(private val ctx: Context) {
@@ -135,6 +138,109 @@ class Drive(private val ctx: Context) {
                 out.write(fetch(p.fileId))
             }
         }
+    }
+
+    // Panggilan API dengan token eksplisit (dipakai saat setup, sebelum token disimpan)
+    private fun api(token: String, method: String, vararg p: Pair<String, String>): JSONObject {
+        val body = FormBody.Builder().apply { p.forEach { add(it.first, it.second) } }.build()
+        val req = Request.Builder().url("https://api.telegram.org/bot$token/$method").post(body).build()
+        val json = http.newCall(req).execute().use { JSONObject(it.body!!.string()) }
+        if (!json.getBoolean("ok")) error(json.optString("description"))
+        return json
+    }
+
+    fun checkBot(token: String): BotInfo {
+        val r = api(token, "getMe").getJSONObject("result")
+        return BotInfo(r.getLong("id"), r.getString("username"), r.optString("first_name"))
+    }
+
+    // Channel/grup tempat bot baru saja ditambahkan atau tempat ada pesan baru (update 24 jam terakhir)
+    fun findChats(token: String): List<ChatInfo> {
+        val res = api(
+            token, "getUpdates", "timeout" to "0", "limit" to "100",
+            "allowed_updates" to "[\"my_chat_member\",\"channel_post\"]",
+        ).getJSONArray("result")
+        val found = LinkedHashMap<Long, ChatInfo>()
+        for (i in 0 until res.length()) {
+            val u = res.getJSONObject(i)
+            val m = u.optJSONObject("my_chat_member")
+            val chat = m?.optJSONObject("chat") ?: u.optJSONObject("channel_post")?.optJSONObject("chat") ?: continue
+            val type = chat.optString("type")
+            if (type != "channel" && type != "supergroup" && type != "group") continue
+            val id = chat.getLong("id")
+            val status = m?.optJSONObject("new_chat_member")?.optString("status")
+            if (status == "left" || status == "kicked") { found.remove(id); continue }
+            found[id] = ChatInfo(id, chat.optString("title", "Tanpa nama"), type, chat.optString("username").ifEmpty { null })
+        }
+        return found.values.toList().asReversed()
+    }
+
+    fun verifyChat(token: String, botId: Long, chatId: Long) {
+        val m = api(token, "getChatMember", "chat_id" to "$chatId", "user_id" to "$botId").getJSONObject("result")
+        val st = m.optString("status")
+        if (st != "administrator" && st != "creator") error("Bot belum menjadi admin di channel ini.")
+        if (st == "administrator") {
+            fun lacks(k: String) = m.has(k) && !m.getBoolean(k)
+            if (lacks("can_post_messages")) error("Beri bot izin Posting pesan.")
+            if (lacks("can_edit_messages") || lacks("can_delete_messages"))
+                error("Beri bot izin Edit pesan dan Hapus pesan.")
+        }
+    }
+
+    private val paths = java.util.concurrent.ConcurrentHashMap<String, String>()
+
+    // Buka satu bagian file dari byte tertentu (dipakai untuk streaming video)
+    fun openPart(fileId: String, offset: Long): InputStream {
+        val path = paths.getOrPut(fileId) {
+            call("getFile", FormBody.Builder().add("file_id", fileId).build())
+                .getJSONObject("result").getString("file_path")
+        }
+        val req = Request.Builder().url("https://api.telegram.org/file/bot$token/$path")
+            .apply { if (offset > 0) header("Range", "bytes=$offset-") }.build()
+        val res = http.newCall(req).execute()
+        if (!res.isSuccessful) { res.close(); throw IOException("Gagal memuat (${res.code})") }
+        val s = res.body!!.byteStream()
+        if (offset > 0 && res.code == 200) { // server mengabaikan Range, lewati manual
+            var left = offset
+            while (left > 0) { val k = s.skip(left); if (k <= 0) break; left -= k }
+        }
+        return s
+    }
+
+    // Unduh ke cache untuk pratinjau gambar; dipakai ulang kalau sudah ada
+    fun preview(e: Entry, progress: (String) -> Unit): File {
+        val dir = File(ctx.cacheDir, "preview").apply { mkdirs() }
+        val f = File(dir, "${e.parts.first().msgId}_${e.size}")
+        if (f.exists() && f.length() == e.size) { f.setLastModified(System.currentTimeMillis()); return f }
+        val tmp = File(dir, f.name + ".tmp")
+        tmp.outputStream().use { out ->
+            e.parts.forEachIndexed { i, p ->
+                progress("Memuat bagian ${i + 1}/${e.parts.size}")
+                out.write(fetch(p.fileId))
+            }
+        }
+        tmp.renameTo(f)
+        var total = 0L
+        val old = (dir.listFiles() ?: emptyArray()).filter { !it.name.endsWith(".tmp") && it != f }.sortedBy { it.lastModified() }
+        total = old.sumOf { it.length() } + f.length()
+        for (x in old) { if (total <= 300L * 1024 * 1024) break; total -= x.length(); x.delete() }
+        return f
+    }
+
+    fun rename(e: Entry, newName: String) {
+        save(list().map { if (it == e) it.copy(name = newName) else it })
+    }
+
+    fun renameFolder(path: String, newName: String) {
+        val parent = path.substringBeforeLast('/', "")
+        val target = if (parent.isEmpty()) newName else "$parent/$newName"
+        save(list().map {
+            when {
+                it.folder == path -> it.copy(folder = target)
+                it.folder.startsWith("$path/") -> it.copy(folder = target + it.folder.removePrefix(path))
+                else -> it
+            }
+        })
     }
 
     fun delete(e: Entry) {
