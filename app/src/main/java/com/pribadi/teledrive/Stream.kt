@@ -23,7 +23,7 @@ class TeleDataSource(private val drive: Drive, private val e: Entry) : BaseDataS
         stream?.close()
         val idx = (p / CHUNK).toInt()
         stream = try {
-            drive.openPart(e.parts[idx].fileId, p - idx.toLong() * CHUNK)
+            drive.openAt(e, idx, p - idx.toLong() * CHUNK)
         } catch (x: IOException) {
             throw x
         } catch (x: Exception) {

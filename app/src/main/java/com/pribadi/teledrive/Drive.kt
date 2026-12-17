@@ -19,7 +19,7 @@ internal const val CHUNK = 19 * 1024 * 1024
 data class Part(val fileId: String, val msgId: Long)
 data class BotInfo(val id: Long, val username: String, val name: String)
 data class ChatInfo(val id: Long, val title: String, val type: String, val username: String?)
-data class Entry(val name: String, val folder: String, val size: Long, val parts: List<Part>)
+data class Entry(val name: String, val folder: String, val size: Long, val parts: List<Part>, val uid: String? = null)
 
 class Drive(private val ctx: Context) {
     val prefs = ctx.getSharedPreferences("cfg", Context.MODE_PRIVATE)
@@ -64,6 +64,12 @@ class Drive(private val ctx: Context) {
         }
     }
 
+    private fun hex(b: ByteArray) = b.joinToString("") { "%02x".format(it) }
+    private fun unhex(s: String) = s.chunked(2).map { it.toInt(16).toByte() }.toByteArray()
+    private val key get() = unhex(prefs.getString("key", null) ?: error("Kata sandi belum diatur"))
+    val unlocked get() = prefs.contains("key")
+    private val magic = "TDE1".toByteArray()
+
     fun list(): List<Entry> {
         if (!index.exists()) return emptyList()
         val a = JSONArray(index.readText())
@@ -72,7 +78,7 @@ class Drive(private val ctx: Context) {
             val p = o.getJSONArray("parts")
             Entry(o.getString("name"), o.getString("folder"), o.getLong("size"), List(p.length()) {
                 Part(p.getJSONObject(it).getString("id"), p.getJSONObject(it).getLong("msg"))
-            })
+            }, o.optString("uid").ifEmpty { null })
         }
     }
 
@@ -81,7 +87,7 @@ class Drive(private val ctx: Context) {
         files.forEach { e ->
             val p = JSONArray()
             e.parts.forEach { p.put(JSONObject().put("id", it.fileId).put("msg", it.msgId)) }
-            a.put(JSONObject().put("name", e.name).put("folder", e.folder).put("size", e.size).put("parts", p))
+            a.put(JSONObject().put("name", e.name).put("folder", e.folder).put("size", e.size).put("parts", p).putOpt("uid", e.uid))
         }
         index.writeText(a.toString())
         backup()
@@ -90,18 +96,52 @@ class Drive(private val ctx: Context) {
     // Cadangan daftar file disematkan di channel, agar bisa dipulihkan di HP baru
     private fun backup() {
         val old = prefs.getLong("backup", 0)
-        val new = send("index.json", index.readBytes())
+        val salt = unhex(prefs.getString("salt", "")!!)
+        val new = send("index.tde", magic + salt + Crypto.seal(key, index.readBytes(), "index"))
         call("pinChatMessage", form("message_id" to "${new.msgId}", "disable_notification" to "true"))
         prefs.edit().putLong("backup", new.msgId).apply()
         if (old != 0L) runCatching { call("deleteMessage", form("message_id" to "$old")) }
     }
 
-    fun restore() {
+    // Pulihkan cadangan (jika ada) dan siapkan kunci dari kata sandi
+    fun unlock(password: String) {
         val pin = call("getChat", form()).getJSONObject("result").optJSONObject("pinned_message")
         val doc = pin?.optJSONObject("document")
-        if (doc?.optString("file_name") != "index.json") return
-        index.writeBytes(fetch(doc.getString("file_id")))
-        prefs.edit().putLong("backup", pin.getLong("message_id")).apply()
+        val name = doc?.optString("file_name")
+        val data = if (name == "index.tde" || name == "index.json") fetch(doc!!.getString("file_id")) else null
+        val encrypted = name == "index.tde" && data != null
+        val salt = if (encrypted) data!!.copyOfRange(4, 20) else Crypto.random(16)
+        val k = Crypto.derive(password, salt)
+        if (encrypted) {
+            val plain = try {
+                Crypto.open(k, data!!.inputStream(20, data.size - 20), "index").readBytes()
+            } catch (e: java.io.IOException) {
+                error("Kata sandi salah atau cadangan rusak")
+            } catch (e: java.security.GeneralSecurityException) {
+                error("Kata sandi salah atau cadangan rusak")
+            }
+            index.writeBytes(plain)
+        } else if (data != null) index.writeBytes(data)
+        pin?.let { if (data != null) prefs.edit().putLong("backup", it.getLong("message_id")).apply() }
+        prefs.edit().putString("salt", hex(salt)).putString("key", hex(k)).apply()
+        if (!encrypted && index.exists()) backup()
+    }
+
+    private fun partBytes(e: Entry, i: Int): ByteArray {
+        val raw = fetch(e.parts[i].fileId)
+        return if (e.uid == null) raw else Crypto.open(key, raw.inputStream(), "${e.uid}:$i").readBytes()
+    }
+
+    // Baca bagian ke-i mulai byte tertentu (posisi file asli)
+    fun openAt(e: Entry, i: Int, offset: Long): InputStream {
+        val id = e.parts[i].fileId
+        if (e.uid == null) return openPart(id, offset)
+        val seg = (offset / Crypto.SEG).toInt()
+        val s = Crypto.open(key, openPart(id, seg.toLong() * Crypto.SEALED), "${e.uid}:$i", seg)
+        var left = offset % Crypto.SEG
+        val tmp = ByteArray(8192)
+        while (left > 0) { val n = s.read(tmp, 0, minOf(left, 8192L).toInt()); if (n < 0) break; left -= n }
+        return s
     }
 
     private fun InputStream.chunk(buf: ByteArray): Int {
@@ -117,25 +157,26 @@ class Drive(private val ctx: Context) {
         }
         val parts = mutableListOf<Part>()
         var size = 0L
+        val uid = hex(Crypto.random(16))
         val buf = ByteArray(CHUNK)
         ctx.contentResolver.openInputStream(uri)!!.use { input ->
             while (true) {
                 val n = input.chunk(buf)
                 if (n == 0) break
                 progress("Mengunggah $name, bagian ${parts.size + 1}")
-                parts += send("$name.part${parts.size + 1}", buf.copyOf(n))
+                parts += send("$uid.${parts.size + 1}", Crypto.seal(key, buf.copyOf(n), "$uid:${parts.size}"))
                 size += n
             }
         }
         check(parts.isNotEmpty()) { "File kosong" }
-        save(list() + Entry(name, folder, size, parts))
+        save(list() + Entry(name, folder, size, parts, uid))
     }
 
     fun download(e: Entry, to: Uri, progress: (String) -> Unit) {
         ctx.contentResolver.openOutputStream(to)!!.use { out ->
-            e.parts.forEachIndexed { i, p ->
+            e.parts.indices.forEach { i ->
                 progress("Mengunduh ${e.name}, bagian ${i + 1}/${e.parts.size}")
-                out.write(fetch(p.fileId))
+                out.write(partBytes(e, i))
             }
         }
     }
@@ -214,9 +255,9 @@ class Drive(private val ctx: Context) {
         if (f.exists() && f.length() == e.size) { f.setLastModified(System.currentTimeMillis()); return f }
         val tmp = File(dir, f.name + ".tmp")
         tmp.outputStream().use { out ->
-            e.parts.forEachIndexed { i, p ->
+            e.parts.indices.forEach { i ->
                 progress("Memuat bagian ${i + 1}/${e.parts.size}")
-                out.write(fetch(p.fileId))
+                out.write(partBytes(e, i))
             }
         }
         tmp.renameTo(f)

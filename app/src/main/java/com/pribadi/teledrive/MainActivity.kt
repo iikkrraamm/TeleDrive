@@ -133,6 +133,7 @@ private fun tintFor(ext: String): Color = when (ext.lowercase()) {
 @Composable
 fun App(drive: Drive, scope: CoroutineScope) {
     var ready by remember { mutableStateOf(drive.prefs.contains("token")) }
+    var unlocked by remember { mutableStateOf(drive.unlocked) }
     var files by remember { mutableStateOf(drive.list()) }
     var progress by remember { mutableStateOf<String?>(null) }
     var folder by rememberSaveable { mutableStateOf("") }
@@ -178,7 +179,7 @@ fun App(drive: Drive, scope: CoroutineScope) {
         containerColor = MaterialTheme.colorScheme.background,
         snackbarHost = { SnackbarHost(snackbar) },
         floatingActionButton = {
-            if (ready) ExtendedFloatingActionButton(
+            if (ready && unlocked) ExtendedFloatingActionButton(
                 onClick = { if (!busy) pick.launch(arrayOf("*/*")) },
                 icon = { Icon(Icons.Default.Add, contentDescription = null) },
                 text = { Text("Unggah", fontWeight = FontWeight.Medium) },
@@ -193,7 +194,20 @@ fun App(drive: Drive, scope: CoroutineScope) {
             Onboarding(pad, drive) { token, chat ->
                 drive.prefs.edit().putString("token", token).putString("chat", chat).apply()
                 ready = true
-                run("Memulihkan daftar file…") { drive.restore() }
+            }
+        } else if (!unlocked) {
+            var pass by remember { mutableStateOf("") }
+            var again by remember { mutableStateOf("") }
+            Column(Modifier.fillMaxSize().padding(pad).imePadding().verticalScroll(rememberScrollState()).padding(24.dp)) {
+                Text("Kata sandi enkripsi", style = MaterialTheme.typography.headlineMedium)
+                Text("Minimal 10 karakter. Jika lupa, file tidak bisa dipulihkan. Jika sudah pernah dibuat, masukkan yang sama.")
+                OutlinedTextField(pass, { pass = it }, label = { Text("Kata sandi") }, visualTransformation = PasswordVisualTransformation(), singleLine = true)
+                OutlinedTextField(again, { again = it }, label = { Text("Ulangi kata sandi") }, visualTransformation = PasswordVisualTransformation(), singleLine = true)
+                Spacer(Modifier.height(12.dp))
+                Button(enabled = !busy && pass.length >= 10 && pass == again, onClick = {
+                    run("Menyiapkan enkripsi…") { drive.unlock(pass); unlocked = true }
+                }) { Text("Lanjut") }
+                if (busy) LinearProgressIndicator(Modifier.fillMaxWidth())
             }
         } else {
             Explorer(
