@@ -63,12 +63,13 @@ private fun Field(label: String, value: String) {
 }
 
 @Composable
-fun SettingsPage(drive: Drive, onBack: () -> Unit, onReset: () -> Unit) {
+fun SettingsPage(drive: Drive, mode: String, onMode: (String) -> Unit, onBack: () -> Unit, onReset: () -> Unit) {
     var confirm by remember { mutableStateOf(false) }
     var cache by remember { mutableLongStateOf(drive.cacheSize()) }
     val token = drive.prefs.getString("token", "") ?: ""
     val masked = if (token.length > 12) token.take(6) + "••••••••" + token.takeLast(4) else "••••••••"
     Page("Pengaturan", onBack) {
+        Section("Tampilan") { ThemePicker(mode, onMode) }
         Section("Bot Telegram") {
             Field("Token bot", masked)
             Field("ID channel", drive.prefs.getString("chat", "") ?: "-")

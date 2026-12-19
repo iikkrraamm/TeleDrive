@@ -1,6 +1,9 @@
 package com.pribadi.teledrive
 
 import android.os.Bundle
+import androidx.compose.runtime.SideEffect
+import androidx.compose.ui.graphics.luminance
+import androidx.core.view.WindowCompat
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.animation.Crossfade
 import androidx.compose.material.icons.filled.Menu
@@ -145,7 +148,18 @@ class MainActivity : ComponentActivity() {
         enableEdgeToEdge()
         val drive = Drive(applicationContext)
         if (savedInstanceState == null) receive(intent)
-        setContent { TeleTheme { App(drive, lifecycleScope, shared) { shared = emptyList() } } }
+        val mode = mutableStateOf(drive.prefs.getString("theme", "system") ?: "system")
+        setContent {
+            TeleTheme(mode.value) {
+                val dark = MaterialTheme.colorScheme.background.luminance() < 0.5f
+                SideEffect {
+                    val bars = WindowCompat.getInsetsController(window, window.decorView)
+                    bars.isAppearanceLightStatusBars = !dark
+                    bars.isAppearanceLightNavigationBars = !dark
+                }
+                App(drive, lifecycleScope, shared, mode.value, { mode.value = it; drive.prefs.edit().putString("theme", it).apply() }) { shared = emptyList() }
+            }
+        }
     }
 }
 
@@ -170,9 +184,9 @@ private fun tintFor(ext: String): Color = when (ext.lowercase()) {
 }
 
 @Composable
-fun App(drive: Drive, scope: CoroutineScope, shared: List<Uri>, onSharedDone: () -> Unit) {
+fun App(drive: Drive, scope: CoroutineScope, shared: List<Uri>, themeMode: String, onTheme: (String) -> Unit, onSharedDone: () -> Unit) {
     var moving by remember { mutableStateOf<List<Entry>?>(null) }
-    val drawer = rememberDrawerState(DrawerValue.Closed)
+    val panelState = remember { SidePanelState() }
     val uiScope = rememberCoroutineScope() // butuh frame clock; lifecycleScope tidak punya
     var page by remember { mutableStateOf<String?>(null) }
     var lastPage by remember { mutableStateOf("about") }
@@ -225,23 +239,15 @@ fun App(drive: Drive, scope: CoroutineScope, shared: List<Uri>, onSharedDone: ()
     BackHandler(enabled = sel.active) { sel.ids = emptySet() }
     LaunchedEffect(folder, query) { sel.ids = emptySet() }
 
-    ModalNavigationDrawer(
-        drawerState = drawer,
-        gesturesEnabled = ready && unlocked,
-        drawerContent = {
-            ModalDrawerSheet {
-                Text("TeleDrive", style = MaterialTheme.typography.headlineMedium, modifier = Modifier.padding(horizontal = 28.dp, vertical = 28.dp))
-                NavigationDrawerItem(
-                    label = { Text("Pengaturan") }, icon = { Icon(Icons.Default.Settings, null) }, selected = false,
-                    onClick = { uiScope.launch { drawer.close() }; page = "settings" },
-                    modifier = Modifier.padding(horizontal = 12.dp),
-                )
-                NavigationDrawerItem(
-                    label = { Text("Tentang") }, icon = { Icon(Icons.Default.Info, null) }, selected = false,
-                    onClick = { uiScope.launch { drawer.close() }; page = "about" },
-                    modifier = Modifier.padding(horizontal = 12.dp),
-                )
-            }
+    SidePanel(
+        state = panelState,
+        enabled = ready && unlocked,
+        panel = { progress ->
+            PanelContent(
+                progress, files.size, files.sumOf { it.size }, themeMode, onTheme,
+                onSettings = { uiScope.launch { panelState.close() }; page = "settings" },
+                onAbout = { uiScope.launch { panelState.close() }; page = "about" },
+            )
         },
     ) {
     CompositionLocalProvider(LocalSelection provides sel) {
@@ -290,7 +296,7 @@ fun App(drive: Drive, scope: CoroutineScope, shared: List<Uri>, onSharedDone: ()
         } else {
             Explorer(
                 pad = pad, files = files, folder = folder, query = query, progress = progress,
-                onMenu = { uiScope.launch { drawer.open() } },
+                onMenu = { uiScope.launch { panelState.open() } },
                 onFolder = { folder = it },
                 onQuery = { query = it },
                 onNewFolder = { newFolderDialog = true },
@@ -309,7 +315,7 @@ fun App(drive: Drive, scope: CoroutineScope, shared: List<Uri>, onSharedDone: ()
 
     AnimatedVisibility(page != null, enter = slideInHorizontally(tween(260)) { it / 3 } + fadeIn(tween(220)), exit = slideOutHorizontally(tween(200)) { it / 3 } + fadeOut(tween(160))) {
         when (lastPage) {
-            "settings" -> SettingsPage(drive, { page = null }) {
+            "settings" -> SettingsPage(drive, themeMode, onTheme, { page = null }) {
                 page = null
                 drive.resetConfig()
                 ready = false; unlocked = false; files = emptyList(); folder = ""; query = ""

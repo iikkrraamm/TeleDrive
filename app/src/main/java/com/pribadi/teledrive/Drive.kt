@@ -278,7 +278,9 @@ class Drive(private val ctx: Context) {
 
     // Hapus konfigurasi lokal; file di channel tidak disentuh dan bisa dipulihkan dengan kata sandi yang sama
     fun resetConfig() {
+        val theme = prefs.getString("theme", null)
         prefs.edit().clear().apply()
+        theme?.let { prefs.edit().putString("theme", it).apply() }
         index.delete()
         clearCache()
     }

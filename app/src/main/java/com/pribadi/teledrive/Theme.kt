@@ -37,9 +37,10 @@ private val Type = Typography(
 )
 
 @Composable
-fun TeleTheme(content: @Composable () -> Unit) {
+fun TeleTheme(mode: String, content: @Composable () -> Unit) {
+    val dark = when (mode) { "dark" -> true; "light" -> false; else -> isSystemInDarkTheme() }
     MaterialTheme(
-        colorScheme = if (isSystemInDarkTheme()) Dark else Light,
+        colorScheme = if (dark) Dark else Light,
         typography = Type,
         content = content,
     )
