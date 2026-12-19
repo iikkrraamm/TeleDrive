@@ -72,6 +72,15 @@ fun SettingsPage(drive: Drive, mode: String, onMode: (String) -> Unit, onBack: (
     val masked = if (token.length > 12) token.take(6) + "••••••••" + token.takeLast(4) else "••••••••"
     Page("Pengaturan", onBack) {
         Section("Tampilan") { ThemePicker(mode, onMode) }
+        val stats = remember { drive.list().groupBy { kindOf(it.name) } }
+        Section("Penyimpanan di Telegram") {
+            listOf(Kind.IMAGE to "Foto", Kind.VIDEO to "Video", Kind.AUDIO to "Audio", Kind.OTHER to "Lainnya").forEach { (k, label) ->
+                val v = stats[k].orEmpty()
+                Field(label, "${v.size} file · ${formatSize(v.sumOf { it.size })}")
+            }
+            val all = stats.values.flatten()
+            Field("Total", "${all.size} file · ${formatSize(all.sumOf { it.size })}")
+        }
         Section("Bot Telegram") {
             Field("Token bot", masked)
             Field("ID channel", drive.prefs.getString("chat", "") ?: "-")

@@ -1,6 +1,8 @@
 package com.pribadi.teledrive
 
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.lazy.grid.LazyGridState
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.layout.*
@@ -32,21 +34,41 @@ class Selection {
 
 val LocalSelection = staticCompositionLocalOf { Selection() }
 
+interface ScrollAdapter {
+    fun itemAt(pos: Offset): Int?
+    fun scrollBy(px: Float)
+}
+
+fun LazyListState.adapter() = object : ScrollAdapter {
+    override fun itemAt(pos: Offset): Int? {
+        val y = pos.y + layoutInfo.viewportStartOffset
+        return layoutInfo.visibleItemsInfo.firstOrNull { y >= it.offset && y < it.offset + it.size }?.index
+    }
+    override fun scrollBy(px: Float) { dispatchRawDelta(px) }
+}
+
+fun LazyGridState.adapter() = object : ScrollAdapter {
+    override fun itemAt(pos: Offset): Int? {
+        val y = pos.y + layoutInfo.viewportStartOffset
+        return layoutInfo.visibleItemsInfo.firstOrNull {
+            pos.x >= it.offset.x && pos.x < it.offset.x + it.size.width && y >= it.offset.y && y < it.offset.y + it.size.height
+        }?.index
+    }
+    override fun scrollBy(px: Float) { dispatchRawDelta(px) }
+}
+
 // Mode pilih: geser dengan 2 jari untuk memilih/membatalkan rentang, 1 jari tetap scroll
-fun Modifier.twoFingerSelect(list: LazyListState, files: List<Entry>, offset: Int, sel: Selection): Modifier = composed {
+fun Modifier.twoFingerSelect(scroll: ScrollAdapter, files: List<Entry>, offset: Int, sel: Selection): Modifier = composed {
     val items by rememberUpdatedState(files)
     val skip by rememberUpdatedState(offset)
     val haptic = LocalHapticFeedback.current
-    var fingerY by remember { mutableStateOf<Float?>(null) }
+    var finger by remember { mutableStateOf<Offset?>(null) }
     var height by remember { mutableIntStateOf(0) }
     var anchor by remember { mutableIntStateOf(-1) }
     var base by remember { mutableStateOf(setOf<Long>()) }
 
-    fun update(y: Float) {
-        val info = list.layoutInfo
-        val pos = y + info.viewportStartOffset
-        val item = info.visibleItemsInfo.firstOrNull { pos >= it.offset && pos < it.offset + it.size } ?: return
-        val i = item.index - skip
+    fun update(pos: Offset) {
+        val i = (scroll.itemAt(pos) ?: return) - skip
         if (i !in items.indices) return
         if (anchor !in items.indices) { anchor = i; base = sel.ids }
         val range = items.subList(minOf(anchor, i), maxOf(anchor, i) + 1).map { it.id }.toSet()
@@ -55,13 +77,13 @@ fun Modifier.twoFingerSelect(list: LazyListState, files: List<Entry>, offset: In
     }
 
     // Gulir otomatis saat jari berada di tepi atas/bawah
-    LaunchedEffect(fingerY != null) {
-        while (fingerY != null) {
+    LaunchedEffect(finger != null) {
+        while (finger != null) {
             withFrameNanos { }
-            val y = fingerY ?: break
+            val p = finger ?: break
             val edge = height * 0.12f
-            val step = if (y < edge) -18f else if (y > height - edge) 18f else 0f
-            if (step != 0f) { list.dispatchRawDelta(step); update(y) }
+            val step = if (p.y < edge) -18f else if (p.y > height - edge) 18f else 0f
+            if (step != 0f) { scroll.scrollBy(step); update(p) }
         }
     }
 
@@ -76,14 +98,14 @@ fun Modifier.twoFingerSelect(list: LazyListState, files: List<Entry>, offset: In
                 if (down.size >= 2 && sel.active) two = true
                 if (two) {
                     if (down.size >= 2) {
-                        val y = down.map { it.position.y }.average().toFloat()
-                        fingerY = y
-                        update(y)
-                    } else fingerY = null
+                        val p = Offset(down.map { it.position.x }.average().toFloat(), down.map { it.position.y }.average().toFloat())
+                        finger = p
+                        update(p)
+                    } else finger = null
                     event.changes.forEach { it.consume() }
                 }
             } while (event.changes.any { it.pressed })
-            fingerY = null
+            finger = null
             anchor = -1
         }
     }

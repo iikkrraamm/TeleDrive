@@ -1,6 +1,11 @@
 package com.pribadi.teledrive
 
 import android.content.Context
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.graphics.Matrix
+import android.media.ExifInterface
+import android.media.MediaMetadataRetriever
 import android.net.Uri
 import android.provider.OpenableColumns
 import okhttp3.*
@@ -19,9 +24,14 @@ internal const val CHUNK = 19 * 1024 * 1024
 data class Part(val fileId: String, val msgId: Long)
 data class BotInfo(val id: Long, val username: String, val name: String)
 data class ChatInfo(val id: Long, val title: String, val type: String, val username: String?)
-data class Entry(val name: String, val folder: String, val size: Long, val parts: List<Part>, val uid: String? = null, val created: Long = 0L)
+data class Entry(val name: String, val folder: String, val size: Long, val parts: List<Part>, val uid: String? = null, val created: Long = 0L, val thumb: Part? = null)
 
 class Drive(private val ctx: Context) {
+    companion object {
+        @Volatile private var inst: Drive? = null
+        fun of(c: Context): Drive = inst ?: synchronized(this) { inst ?: Drive(c.applicationContext).also { inst = it } }
+    }
+
     val prefs = ctx.getSharedPreferences("cfg", Context.MODE_PRIVATE)
     private val index = File(ctx.filesDir, "index.json")
     private val http = OkHttpClient.Builder()
@@ -78,7 +88,8 @@ class Drive(private val ctx: Context) {
             val p = o.getJSONArray("parts")
             Entry(o.getString("name"), o.getString("folder"), o.getLong("size"), List(p.length()) {
                 Part(p.getJSONObject(it).getString("id"), p.getJSONObject(it).getLong("msg"))
-            }, o.optString("uid").ifEmpty { null }, o.optLong("ts"))
+            }, o.optString("uid").ifEmpty { null }, o.optLong("ts"),
+                o.optJSONObject("th")?.let { Part(it.getString("id"), it.getLong("msg")) })
         }
     }
 
@@ -87,7 +98,8 @@ class Drive(private val ctx: Context) {
         files.forEach { e ->
             val p = JSONArray()
             e.parts.forEach { p.put(JSONObject().put("id", it.fileId).put("msg", it.msgId)) }
-            a.put(JSONObject().put("name", e.name).put("folder", e.folder).put("size", e.size).put("parts", p).putOpt("uid", e.uid).put("ts", e.created))
+            a.put(JSONObject().put("name", e.name).put("folder", e.folder).put("size", e.size).put("parts", p).putOpt("uid", e.uid).put("ts", e.created)
+                .putOpt("th", e.thumb?.let { JSONObject().put("id", it.fileId).put("msg", it.msgId) }))
         }
         index.writeText(a.toString())
         backup()
@@ -150,26 +162,105 @@ class Drive(private val ctx: Context) {
         return n
     }
 
+    // Ulangi saat jaringan putus (mis. sinyal hilang), dengan jeda bertahap
+    private fun <T> retry(block: () -> T): T {
+        var wait = 2000L
+        repeat(3) { try { return block() } catch (e: IOException) { Thread.sleep(wait); wait *= 2 } }
+        return block()
+    }
+
+    private fun jpeg(b: Bitmap): ByteArray {
+        val s = 320f / maxOf(b.width, b.height)
+        val r = if (s < 1f) Bitmap.createScaledBitmap(b, (b.width * s).toInt().coerceAtLeast(1), (b.height * s).toInt().coerceAtLeast(1), true) else b
+        return java.io.ByteArrayOutputStream().also { r.compress(Bitmap.CompressFormat.JPEG, 82, it) }.toByteArray()
+    }
+
+    private fun makeThumb(uri: Uri, name: String): ByteArray? = runCatching {
+        val cr = ctx.contentResolver
+        val bmp: Bitmap? = when (kindOf(name)) {
+            Kind.IMAGE -> {
+                val o = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                cr.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, o) }
+                var s = 1
+                while (maxOf(o.outWidth, o.outHeight) / (s * 2) >= 640) s *= 2
+                val raw = cr.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, BitmapFactory.Options().apply { inSampleSize = s }) }
+                val rot = cr.openInputStream(uri)?.use { ExifInterface(it).getAttributeInt(ExifInterface.TAG_ORIENTATION, 1) } ?: 1
+                val deg = when (rot) { 3 -> 180f; 6 -> 90f; 8 -> 270f; else -> 0f }
+                if (raw != null && deg != 0f) Bitmap.createBitmap(raw, 0, 0, raw.width, raw.height, Matrix().apply { postRotate(deg) }, true) else raw
+            }
+            Kind.VIDEO -> MediaMetadataRetriever().let { r ->
+                try { r.setDataSource(ctx, uri); r.getFrameAtTime(1_000_000L, MediaMetadataRetriever.OPTION_CLOSEST_SYNC) } finally { r.release() }
+            }
+            else -> null
+        }
+        bmp?.let { jpeg(it) }
+    }.getOrNull()
+
     fun upload(uri: Uri, folder: String, progress: (String) -> Unit) {
         var name = "file"
         ctx.contentResolver.query(uri, null, null, null, null)?.use {
             if (it.moveToFirst()) name = it.getString(it.getColumnIndexOrThrow(OpenableColumns.DISPLAY_NAME))
         }
         val parts = mutableListOf<Part>()
+        var thumb: Part? = null
         var size = 0L
         val uid = hex(Crypto.random(16))
         val buf = ByteArray(CHUNK)
-        ctx.contentResolver.openInputStream(uri)!!.use { input ->
-            while (true) {
-                val n = input.chunk(buf)
-                if (n == 0) break
-                progress("Mengunggah $name, bagian ${parts.size + 1}")
-                parts += send("$uid.${parts.size + 1}", Crypto.seal(key, buf.copyOf(n), "$uid:${parts.size}"))
-                size += n
+        try {
+            progress("Menyiapkan $name")
+            val th = makeThumb(uri, name)
+            ctx.contentResolver.openInputStream(uri)!!.use { input ->
+                while (true) {
+                    val n = input.chunk(buf)
+                    if (n == 0) break
+                    progress("Mengunggah $name, bagian ${parts.size + 1}")
+                    val sealed = Crypto.seal(key, buf.copyOf(n), "$uid:${parts.size}")
+                    val num = parts.size + 1
+                    parts += retry { send("$uid.$num", sealed) }
+                    size += n
+                }
             }
+            check(parts.isNotEmpty()) { "File kosong" }
+            thumb = th?.let { t -> runCatching { retry { send("$uid.t", Crypto.seal(key, t, "$uid:t")) } }.getOrNull() }
+        } catch (e: Throwable) {
+            // batal atau gagal: bersihkan bagian yang sudah terkirim
+            (parts + listOfNotNull(thumb)).forEach { runCatching { call("deleteMessage", form("message_id" to "${it.msgId}")) } }
+            throw e
         }
-        check(parts.isNotEmpty()) { "File kosong" }
-        save(list() + Entry(name, folder, size, parts, uid, System.currentTimeMillis()))
+        synchronized(this) { save(list() + Entry(name, folder, size, parts.toList(), uid, System.currentTimeMillis(), thumb)) }
+    }
+
+    // ---- Thumbnail (terenkripsi di channel, di-cache di perangkat) ----
+    private val thumbs get() = File(ctx.cacheDir, "thumbs")
+    private val thumbGate = java.util.concurrent.Semaphore(3)
+
+    fun thumbFile(e: Entry): File? {
+        val f = File(thumbs, "${e.id}.jpg")
+        if (f.exists()) return f
+        val t = e.thumb ?: return null
+        if (e.uid == null) return null
+        thumbGate.acquire()
+        try {
+            if (f.exists()) return f
+            thumbs.mkdirs()
+            f.writeBytes(Crypto.open(key, fetch(t.fileId).inputStream(), "${e.uid}:t").readBytes())
+            return f
+        } finally { thumbGate.release() }
+    }
+
+    // File lama tanpa thumbnail: dibuat lokal saat gambarnya pertama kali dibuka
+    fun cacheThumb(e: Entry, bmp: Bitmap) {
+        val f = File(thumbs, "${e.id}.jpg")
+        if (f.exists()) return
+        thumbs.mkdirs()
+        runCatching { f.writeBytes(jpeg(bmp)) }
+    }
+
+    // Salinan sementara (terdekripsi) untuk dibagikan atau dibuka di aplikasi lain
+    fun shareFile(e: Entry, progress: (String) -> Unit): File {
+        val src = preview(e, progress)
+        val dir = File(ctx.cacheDir, "share").apply { deleteRecursively(); mkdirs() }
+        return File(dir, e.name).also { src.copyTo(it, overwrite = true) }
     }
 
     fun download(e: Entry, to: Uri, progress: (String) -> Unit) {
@@ -273,8 +364,13 @@ class Drive(private val ctx: Context) {
     }
 
     private val previews get() = File(ctx.cacheDir, "preview")
-    fun cacheSize(): Long = previews.listFiles()?.sumOf { it.length() } ?: 0L
-    fun clearCache() { previews.listFiles()?.forEach { it.delete() }; memory.evictAll() }
+    fun cacheSize(): Long = (previews.listFiles().orEmpty() + thumbs.listFiles().orEmpty()).sumOf { it.length() }
+    fun clearCache() {
+        previews.listFiles()?.forEach { it.delete() }
+        thumbs.listFiles()?.forEach { it.delete() }
+        File(ctx.cacheDir, "share").deleteRecursively()
+        memory.evictAll(); thumbMemory.evictAll()
+    }
 
     // Hapus konfigurasi lokal; file di channel tidak disentuh dan bisa dipulihkan dengan kata sandi yang sama
     fun resetConfig() {
@@ -285,6 +381,7 @@ class Drive(private val ctx: Context) {
         clearCache()
     }
 
+    @Synchronized
     fun move(items: List<Entry>, to: String) {
         val all = list()
         val moving = items.filter { it.folder != to }
@@ -295,15 +392,18 @@ class Drive(private val ctx: Context) {
         save(all.map { if (it in moving) it.copy(folder = to) else it })
     }
 
+    @Synchronized
     fun delete(items: List<Entry>) {
         save(list() - items.toSet())
-        items.flatMap { it.parts }.forEach { runCatching { call("deleteMessage", form("message_id" to "${it.msgId}")) } }
+        items.flatMap { it.parts + listOfNotNull(it.thumb) }.forEach { runCatching { call("deleteMessage", form("message_id" to "${it.msgId}")) } }
     }
 
+    @Synchronized
     fun rename(e: Entry, newName: String) {
         save(list().map { if (it == e) it.copy(name = newName) else it })
     }
 
+    @Synchronized
     fun renameFolder(path: String, newName: String) {
         val parent = path.substringBeforeLast('/', "")
         val target = if (parent.isEmpty()) newName else "$parent/$newName"
@@ -316,8 +416,9 @@ class Drive(private val ctx: Context) {
         })
     }
 
+    @Synchronized
     fun delete(e: Entry) {
         save(list() - e)
-        e.parts.forEach { runCatching { call("deleteMessage", form("message_id" to "${it.msgId}")) } }
+        (e.parts + listOfNotNull(e.thumb)).forEach { runCatching { call("deleteMessage", form("message_id" to "${it.msgId}")) } }
     }
 }

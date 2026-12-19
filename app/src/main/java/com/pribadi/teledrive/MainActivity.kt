@@ -1,6 +1,19 @@
 package com.pribadi.teledrive
 
 import android.os.Bundle
+import android.Manifest
+import android.content.ActivityNotFoundException
+import android.content.pm.PackageManager
+import android.os.Build
+import androidx.core.content.ContextCompat
+import androidx.activity.result.contract.ActivityResultContracts.RequestPermission
+import androidx.compose.runtime.collectAsState
+import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.lazy.grid.rememberLazyGridState
+import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.material.icons.filled.Check
 import android.app.Activity
 import android.widget.Toast
 import androidx.compose.foundation.draganddrop.dragAndDropTarget
@@ -156,7 +169,7 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
-        val drive = Drive(applicationContext)
+        val drive = Drive.of(applicationContext)
         if (savedInstanceState == null) receive(intent)
         val mode = mutableStateOf(drive.prefs.getString("theme", "system") ?: "system")
         setContent {
@@ -218,6 +231,19 @@ fun App(drive: Drive, scope: CoroutineScope, shared: List<Uri>, themeMode: Strin
     var renameFolder by remember { mutableStateOf<String?>(null) }
     val snackbar = remember { SnackbarHostState() }
     val busy = progress != null
+    val activity = LocalContext.current as Activity
+    val transfer by Transfers.status.collectAsState()
+    var viewMode by remember { mutableStateOf(drive.prefs.getString("view", "list") ?: "list") }
+    var sortKey by remember { mutableStateOf(drive.prefs.getString("sort", "name") ?: "name") }
+    var sortAsc by remember { mutableStateOf(drive.prefs.getBoolean("asc", true)) }
+    val notifPerm = rememberLauncherForActivityResult(RequestPermission()) { }
+
+    fun startUpload(uris: List<Uri>, to: String) {
+        if (Build.VERSION.SDK_INT >= 33 &&
+            ContextCompat.checkSelfPermission(activity, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+        ) notifPerm.launch(Manifest.permission.POST_NOTIFICATIONS)
+        Transfers.enqueue(activity, Transfers.Job.Up(uris, to))
+    }
 
     fun run(first: String = "Memproses…", job: ((String) -> Unit) -> Unit) {
         if (progress != null) return
@@ -236,11 +262,11 @@ fun App(drive: Drive, scope: CoroutineScope, shared: List<Uri>, themeMode: Strin
     }
 
     val pick = rememberLauncherForActivityResult(OpenDocument()) { uri ->
-        if (uri != null) run("Menyiapkan unggahan…") { drive.upload(uri, folder, it) }
+        if (uri != null) startUpload(listOf(uri), folder)
     }
     val create = rememberLauncherForActivityResult(CreateDocument("*/*")) { uri ->
         val e = target
-        if (uri != null && e != null) run("Menyiapkan unduhan…") { drive.download(e, uri, it) }
+        if (uri != null && e != null) Transfers.enqueue(activity, Transfers.Job.Down(e, uri))
     }
 
     BackHandler(enabled = ready && (query.isNotEmpty() || folder.isNotEmpty())) {
@@ -249,7 +275,6 @@ fun App(drive: Drive, scope: CoroutineScope, shared: List<Uri>, themeMode: Strin
 
     // Drag & drop dari aplikasi lain (mode layar terpisah / jendela mengambang): langsung unggah ke folder ini
     var dropping by remember { mutableStateOf(false) }
-    val activity = LocalContext.current as Activity
     val handleDrop = rememberUpdatedState<(DragAndDropEvent) -> Boolean>({ event ->
         val raw = event.toAndroidDragEvent()
         val clip = raw.clipData
@@ -258,13 +283,9 @@ fun App(drive: Drive, scope: CoroutineScope, shared: List<Uri>, themeMode: Strin
         when {
             uris.isEmpty() -> false
             !ready || !unlocked -> false
-            busy -> { Toast.makeText(activity, "Tunggu unggahan yang sedang berjalan selesai", Toast.LENGTH_SHORT).show(); false }
             else -> {
-                val perm = activity.requestDragAndDropPermissions(raw)
-                val target = folder
-                run("Menyiapkan unggahan…") { p ->
-                    try { uris.forEach { drive.upload(it, target, p) } } finally { perm?.release() }
-                }
+                activity.requestDragAndDropPermissions(raw)
+                startUpload(uris, folder)
                 true
             }
         }
@@ -280,6 +301,27 @@ fun App(drive: Drive, scope: CoroutineScope, shared: List<Uri>, themeMode: Strin
 
     BackHandler(enabled = sel.active) { sel.ids = emptySet() }
     LaunchedEffect(folder, query) { sel.ids = emptySet() }
+    LaunchedEffect(Unit) { Transfers.tick.collect { files = drive.list() } }
+    LaunchedEffect(Unit) { Transfers.messages.collect { snackbar.showSnackbar(it) } }
+
+    // Bagikan / buka file di aplikasi lain (salinan terdekripsi sementara)
+    fun external(e: Entry, openOnly: Boolean) {
+        if (progress != null) return
+        progress = "Menyiapkan ${e.name}…"
+        scope.launch {
+            val err = try {
+                val i = withContext(Dispatchers.IO) { drive.externalIntent(activity, e, openOnly) { progress = it } }
+                activity.startActivity(i)
+                null
+            } catch (x: ActivityNotFoundException) {
+                "Tidak ada aplikasi yang bisa membuka file ini"
+            } catch (x: Exception) {
+                "Gagal: ${x.message}"
+            }
+            progress = null
+            if (err != null) snackbar.showSnackbar(err)
+        }
+    }
 
     SidePanel(
         state = panelState,
@@ -338,17 +380,25 @@ fun App(drive: Drive, scope: CoroutineScope, shared: List<Uri>, themeMode: Strin
             }
         } else {
             Explorer(
-                pad = pad, files = files, folder = folder, query = query, progress = progress,
-                onMenu = { uiScope.launch { panelState.open() } },
-                onFolder = { folder = it },
+                pad = pad, files = files, folder = folder, query = query, progress = progress ?: transfer,
+                view = viewMode, sortKey = sortKey, sortAsc = sortAsc,
+                onView = { viewMode = it; drive.prefs.edit().putString("view", it).apply() },
+                onSort = { k, asc -> sortKey = k; sortAsc = asc; drive.prefs.edit().putString("sort", k).putBoolean("asc", asc).apply() },
+                onCancel = if (progress == null && transfer != null) ({ Transfers.cancel = true }) else null,
                 onQuery = { query = it },
                 onNewFolder = { newFolderDialog = true },
-                onDownload = { e -> if (!busy) { target = e; create.launch(e.name) } },
-                onDelete = { e -> if (!busy) toDelete = e },
-                onRenameFile = { e -> if (!busy) renameFile = e },
-                onOpen = { e -> viewing = e },
-                onMove = { e -> if (!busy) moving = listOf(e) },
-                onRenameFolder = { p -> if (!busy) renameFolder = p },
+                onMenu = { uiScope.launch { panelState.open() } },
+                a = FileActions(
+                    onDownload = { e -> target = e; create.launch(e.name) },
+                    onDelete = { e -> if (!busy) toDelete = e },
+                    onRename = { e -> if (!busy) renameFile = e },
+                    onOpen = { e -> viewing = e },
+                    onMove = { e -> if (!busy) moving = listOf(e) },
+                    onShare = { e -> external(e, false) },
+                    onOpenWith = { e -> external(e, true) },
+                    onFolder = { folder = it },
+                    onRenameFolder = { p -> if (!busy) renameFolder = p },
+                ),
             )
         }
     }
@@ -383,7 +433,7 @@ fun App(drive: Drive, scope: CoroutineScope, shared: List<Uri>, themeMode: Strin
 
     viewing?.let { e ->
         val gallery = (if (query.isBlank()) files.filter { it.folder == folder } else files.filter { it.name.contains(query, ignoreCase = true) })
-            .filter { kindOf(it.name) == Kind.IMAGE }.sortedBy { it.name.lowercase() }
+            .filter { kindOf(it.name) == Kind.IMAGE }.let { sortFiles(it, sortKey, sortAsc) }
         MediaViewer(drive, e, gallery) { viewing = null }
     }
 
@@ -466,7 +516,7 @@ fun App(drive: Drive, scope: CoroutineScope, shared: List<Uri>, themeMode: Strin
             val uris = shared
             onSharedDone()
             folder = to
-            run("Menyiapkan unggahan…") { p -> uris.forEach { drive.upload(it, to, p) } }
+            startUpload(uris, to)
         }
     }
 
@@ -528,10 +578,8 @@ private fun RenameDialog(
 @Composable
 private fun Explorer(
     pad: PaddingValues, files: List<Entry>, folder: String, query: String, progress: String?,
-    onFolder: (String) -> Unit, onQuery: (String) -> Unit, onNewFolder: () -> Unit,
-    onDownload: (Entry) -> Unit, onDelete: (Entry) -> Unit,
-    onRenameFile: (Entry) -> Unit, onRenameFolder: (String) -> Unit, onOpen: (Entry) -> Unit,
-    onMove: (Entry) -> Unit, onMenu: () -> Unit,
+    view: String, sortKey: String, sortAsc: Boolean, onView: (String) -> Unit, onSort: (String, Boolean) -> Unit,
+    onCancel: (() -> Unit)?, onQuery: (String) -> Unit, onNewFolder: () -> Unit, onMenu: () -> Unit, a: FileActions,
 ) {
     val scheme = MaterialTheme.colorScheme
     Column(Modifier.fillMaxSize().padding(pad)) {
@@ -540,7 +588,7 @@ private fun Explorer(
         val arrowAlpha by animateFloatAsState(if (atRoot) 0f else 1f, tween(260), label = "arrowAlpha")
         Box(Modifier.fillMaxWidth().padding(start = 8.dp, end = 20.dp, top = 12.dp).height(48.dp)) {
             IconButton(
-                onClick = { if (atRoot) onMenu() else onFolder(parentOf(folder)) },
+                onClick = { if (atRoot) onMenu() else a.onFolder(parentOf(folder)) },
                 modifier = Modifier.align(Alignment.CenterStart),
             ) {
                 Crossfade(atRoot, label = "navIcon") { root ->
@@ -557,14 +605,38 @@ private fun Explorer(
             }
         }
         Spacer(Modifier.height(4.dp))
-        Breadcrumb(folder) { onFolder(it); onQuery("") }
+        Breadcrumb(folder) { a.onFolder(it); onQuery("") }
         Spacer(Modifier.height(12.dp))
         SearchPill(query, onQuery)
-        Row(Modifier.padding(horizontal = 20.dp, vertical = 8.dp)) {
+        var sortMenu by remember { mutableStateOf(false) }
+        Row(Modifier.padding(horizontal = 20.dp, vertical = 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             AssistChip(
                 onClick = onNewFolder,
                 label = { Text("Folder baru") },
                 leadingIcon = { Icon(Icons.Default.Add, contentDescription = null, Modifier.size(18.dp)) },
+                shape = RoundedCornerShape(12.dp),
+            )
+            Box {
+                AssistChip(
+                    onClick = { sortMenu = true },
+                    label = { Text(listOf("name" to "Nama", "date" to "Tanggal", "size" to "Ukuran").first { it.first == sortKey }.second + if (sortAsc) " ↑" else " ↓") },
+                    shape = RoundedCornerShape(12.dp),
+                )
+                DropdownMenu(
+                    expanded = sortMenu, onDismissRequest = { sortMenu = false },
+                    shape = RoundedCornerShape(16.dp), containerColor = scheme.surface,
+                ) {
+                    listOf("name" to "Nama", "date" to "Tanggal", "size" to "Ukuran").forEach { (k, label) ->
+                        DropdownMenuItem(
+                            text = { Text(label + if (k == sortKey) (if (sortAsc) "  ↑" else "  ↓") else "") },
+                            onClick = { onSort(k, if (k == sortKey) !sortAsc else k == "name"); sortMenu = false },
+                        )
+                    }
+                }
+            }
+            AssistChip(
+                onClick = { onView(if (view == "grid") "list" else "grid") },
+                label = { Text(if (view == "grid") "Daftar" else "Grid") },
                 shape = RoundedCornerShape(12.dp),
             )
         }
@@ -583,6 +655,7 @@ private fun Explorer(
                         modifier = Modifier.fillMaxWidth().clip(CircleShape),
                         color = scheme.primary, trackColor = scheme.surface.copy(alpha = 0.6f),
                     )
+                    if (onCancel != null) TextButton(onClick = onCancel) { Text("Batalkan") }
                 }
             }
         }
@@ -594,7 +667,7 @@ private fun Explorer(
                     (slideOutHorizontally(tween(200)) { -it / 6 * dir } + fadeOut(tween(140)))
             },
             label = "folder",
-        ) { f -> FileList(files, f, query, onFolder, onDownload, onDelete, onRenameFile, onRenameFolder, onOpen, onMove) }
+        ) { f -> FileList(files, f, query, view, sortKey, sortAsc, a) }
     }
 }
 
@@ -648,20 +721,34 @@ private fun Crumb(label: String, current: Boolean, onClick: () -> Unit) {
     )
 }
 
+class FileActions(
+    val onDownload: (Entry) -> Unit, val onDelete: (Entry) -> Unit, val onRename: (Entry) -> Unit,
+    val onOpen: (Entry) -> Unit, val onMove: (Entry) -> Unit, val onShare: (Entry) -> Unit, val onOpenWith: (Entry) -> Unit,
+    val onFolder: (String) -> Unit, val onRenameFolder: (String) -> Unit,
+)
+
+fun sortFiles(list: List<Entry>, key: String, asc: Boolean): List<Entry> {
+    val c: Comparator<Entry> = when (key) {
+        "date" -> compareBy { it.created }
+        "size" -> compareBy { it.size }
+        else -> compareBy { it.name.lowercase() }
+    }
+    return list.sortedWith(if (asc) c else c.reversed())
+}
+
+private fun fileKey(e: Entry) = "f:${e.folder}/${e.name}/${e.id}"
+
 @Composable
-private fun FileList(
-    files: List<Entry>, folder: String, query: String,
-    onFolder: (String) -> Unit, onDownload: (Entry) -> Unit, onDelete: (Entry) -> Unit,
-    onRenameFile: (Entry) -> Unit, onRenameFolder: (String) -> Unit, onOpen: (Entry) -> Unit,
-    onMove: (Entry) -> Unit,
-) {
+private fun FileList(files: List<Entry>, folder: String, query: String, view: String, sortKey: String, sortAsc: Boolean, a: FileActions) {
     val searching = query.isNotBlank()
     val prefix = if (folder.isEmpty()) "" else "$folder/"
     val subs = if (searching) emptyList() else files.map { it.folder }
         .filter { it != folder && it.startsWith(prefix) }
         .map { it.removePrefix(prefix).substringBefore('/') }.distinct().sorted()
-    val shown = (if (searching) files.filter { it.name.contains(query, ignoreCase = true) }
-        else files.filter { it.folder == folder }).sortedBy { it.name.lowercase() }
+    val shown = sortFiles(
+        if (searching) files.filter { it.name.contains(query, ignoreCase = true) } else files.filter { it.folder == folder },
+        sortKey, sortAsc,
+    )
 
     if (subs.isEmpty() && shown.isEmpty()) {
         EmptyState(
@@ -670,45 +757,150 @@ private fun FileList(
         )
         return
     }
-    val list = rememberLazyListState()
-    LazyColumn(state = list, modifier = Modifier.fillMaxSize().twoFingerSelect(list, shown, subs.size, LocalSelection.current), contentPadding = PaddingValues(start = 8.dp, end = 8.dp, top = 4.dp, bottom = 104.dp)) {
-        items(subs, key = { "d:$it" }) { s ->
-            val path = prefix + s
-            val count = files.count { it.folder == path || it.folder.startsWith("$path/") }
-            var menu by remember { mutableStateOf(false) }
-            Box {
-                Row(
-                    Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp)).clickable { onFolder(path) }
-                        .padding(start = 12.dp, top = 10.dp, bottom = 10.dp, end = 4.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Tile(MaterialTheme.colorScheme.primary) { FolderGlyph(MaterialTheme.colorScheme.primary, Modifier.size(24.dp)) }
-                    Spacer(Modifier.size(14.dp))
-                    Column(Modifier.weight(1f)) {
-                        Text(s, style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                        Text("$count file", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    }
-                    IconButton(onClick = { menu = true }) {
-                        Icon(Icons.Default.MoreVert, contentDescription = "Opsi folder", tint = MaterialTheme.colorScheme.onSurfaceVariant)
-                    }
-                }
-                DropdownMenu(
-                    expanded = menu, onDismissRequest = { menu = false },
-                    shape = RoundedCornerShape(16.dp), containerColor = MaterialTheme.colorScheme.surface,
-                ) {
-                    DropdownMenuItem(text = { Text("Ganti nama") }, onClick = { menu = false; onRenameFolder(path) })
-                }
+    val sel = LocalSelection.current
+    if (view == "grid") {
+        val grid = rememberLazyGridState()
+        LazyVerticalGrid(
+            columns = GridCells.Adaptive(104.dp), state = grid,
+            modifier = Modifier.fillMaxSize().twoFingerSelect(grid.adapter(), shown, subs.size, sel),
+            contentPadding = PaddingValues(start = 12.dp, end = 12.dp, top = 4.dp, bottom = 104.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            items(subs, key = { "d:$it" }) { s ->
+                val path = prefix + s
+                FolderTile(s, files.count { it.folder == path || it.folder.startsWith("$path/") }, { a.onFolder(path) }, { a.onRenameFolder(path) })
+            }
+            items(shown, key = { fileKey(it) }) { e -> FileTile(e, a) }
+        }
+    } else {
+        val list = rememberLazyListState()
+        LazyColumn(
+            state = list, modifier = Modifier.fillMaxSize().twoFingerSelect(list.adapter(), shown, subs.size, sel),
+            contentPadding = PaddingValues(start = 8.dp, end = 8.dp, top = 4.dp, bottom = 104.dp),
+        ) {
+            items(subs, key = { "d:$it" }) { s ->
+                val path = prefix + s
+                FolderRow(s, files.count { it.folder == path || it.folder.startsWith("$path/") }, { a.onFolder(path) }, { a.onRenameFolder(path) })
+            }
+            items(shown, key = { fileKey(it) }) { e -> FileRow(e, showPath = searching, a = a) }
+        }
+    }
+}
+
+@Composable
+private fun FolderRow(name: String, count: Int, onOpen: () -> Unit, onRename: () -> Unit) {
+    var menu by remember { mutableStateOf(false) }
+    Box {
+        Row(
+            Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp)).clickable(onClick = onOpen)
+                .padding(start = 12.dp, top = 10.dp, bottom = 10.dp, end = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Tile(MaterialTheme.colorScheme.primary) { FolderGlyph(MaterialTheme.colorScheme.primary, Modifier.size(24.dp)) }
+            Spacer(Modifier.size(14.dp))
+            Column(Modifier.weight(1f)) {
+                Text(name, style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text("$count file", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+            IconButton(onClick = { menu = true }) {
+                Icon(Icons.Default.MoreVert, contentDescription = "Opsi folder", tint = MaterialTheme.colorScheme.onSurfaceVariant)
             }
         }
-        items(shown, key = { "f:${it.folder}/${it.name}/${it.parts.firstOrNull()?.msgId}" }) { e ->
-            FileRow(e, showPath = searching, onDownload = onDownload, onDelete = onDelete, onRename = onRenameFile, onOpen = onOpen, onMove = onMove)
+        DropdownMenu(
+            expanded = menu, onDismissRequest = { menu = false },
+            shape = RoundedCornerShape(16.dp), containerColor = MaterialTheme.colorScheme.surface,
+        ) {
+            DropdownMenuItem(text = { Text("Ganti nama") }, onClick = { menu = false; onRename() })
         }
     }
 }
 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
-private fun FileRow(e: Entry, showPath: Boolean, onDownload: (Entry) -> Unit, onDelete: (Entry) -> Unit, onRename: (Entry) -> Unit, onOpen: (Entry) -> Unit, onMove: (Entry) -> Unit) {
+private fun FolderTile(name: String, count: Int, onOpen: () -> Unit, onRename: () -> Unit) {
+    val primary = MaterialTheme.colorScheme.primary
+    Column(
+        Modifier.clip(RoundedCornerShape(14.dp)).combinedClickable(onLongClick = onRename, onClick = onOpen).padding(4.dp),
+    ) {
+        Box(
+            Modifier.fillMaxWidth().aspectRatio(1f).clip(RoundedCornerShape(12.dp)).background(primary.copy(alpha = 0.12f)),
+            contentAlignment = Alignment.Center,
+        ) { FolderGlyph(primary, Modifier.size(44.dp)) }
+        Text(name, Modifier.padding(top = 6.dp, start = 2.dp, end = 2.dp), style = MaterialTheme.typography.bodySmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        Text("$count file", Modifier.padding(start = 2.dp), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+    }
+}
+
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+private fun FileTile(e: Entry, a: FileActions) {
+    val sel = LocalSelection.current
+    val checked = e.id in sel.ids
+    val kind = kindOf(e.name)
+    val ext = e.name.substringAfterLast('.', "").take(4).uppercase()
+    val tint = tintFor(ext)
+    var menu by remember { mutableStateOf(false) }
+    val primary = MaterialTheme.colorScheme.primary
+    Box {
+        Column(
+            Modifier.clip(RoundedCornerShape(14.dp)).combinedClickable(
+                onLongClick = { sel.toggle(e.id) },
+                onClick = { if (sel.active) sel.toggle(e.id) else if (kind == Kind.OTHER) menu = true else a.onOpen(e) },
+            ).padding(4.dp),
+        ) {
+            Box(
+                Modifier.fillMaxWidth().aspectRatio(1f).clip(RoundedCornerShape(12.dp)).background(tint.copy(alpha = 0.14f))
+                    .onGloballyPositioned { tileBounds[e.id] = it.boundsInRoot() },
+                contentAlignment = Alignment.Center,
+            ) {
+                Thumb(e, Modifier.fillMaxSize()) { Text(ext.ifEmpty { "FILE" }, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = tint) }
+                if (kind == Kind.VIDEO) Box(
+                    Modifier.align(Alignment.BottomStart).padding(6.dp).clip(CircleShape).background(Color(0x99000000))
+                        .padding(horizontal = 7.dp, vertical = 2.dp),
+                ) { Text("▶", color = Color.White, fontSize = 11.sp) }
+                if (checked) Box(Modifier.fillMaxSize().background(primary.copy(alpha = 0.35f)))
+                Box(
+                    Modifier.align(Alignment.TopEnd).padding(6.dp).size(26.dp).clip(CircleShape)
+                        .background(if (checked) primary else Color(0x66000000))
+                        .clickable { if (sel.active) sel.toggle(e.id) else menu = true },
+                    contentAlignment = Alignment.Center,
+                ) {
+                    if (checked) Icon(Icons.Default.Check, null, tint = Color.White, modifier = Modifier.size(16.dp))
+                    else Icon(Icons.Default.MoreVert, null, tint = Color.White, modifier = Modifier.size(16.dp))
+                }
+            }
+            Text(e.name, Modifier.padding(top = 6.dp, start = 2.dp, end = 2.dp), style = MaterialTheme.typography.bodySmall, maxLines = 2, overflow = TextOverflow.Ellipsis)
+        }
+        FileMenu(menu, { menu = false }, e, a)
+    }
+}
+
+@Composable
+private fun FileMenu(expanded: Boolean, onDismiss: () -> Unit, e: Entry, a: FileActions) {
+    val kind = kindOf(e.name)
+    DropdownMenu(
+        expanded = expanded, onDismissRequest = onDismiss,
+        shape = RoundedCornerShape(16.dp), containerColor = MaterialTheme.colorScheme.surface,
+    ) {
+        if (kind != Kind.OTHER) DropdownMenuItem(
+            text = { Text(if (kind == Kind.IMAGE) "Buka" else "Putar") },
+            onClick = { onDismiss(); a.onOpen(e) },
+        )
+        DropdownMenuItem(text = { Text("Buka dengan…") }, onClick = { onDismiss(); a.onOpenWith(e) })
+        DropdownMenuItem(text = { Text("Bagikan…") }, onClick = { onDismiss(); a.onShare(e) })
+        DropdownMenuItem(text = { Text("Ganti nama") }, onClick = { onDismiss(); a.onRename(e) })
+        DropdownMenuItem(text = { Text("Pindahkan") }, onClick = { onDismiss(); a.onMove(e) })
+        DropdownMenuItem(text = { Text("Unduh") }, onClick = { onDismiss(); a.onDownload(e) })
+        DropdownMenuItem(
+            text = { Text("Hapus", color = MaterialTheme.colorScheme.primary) },
+            onClick = { onDismiss(); a.onDelete(e) },
+        )
+    }
+}
+
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+private fun FileRow(e: Entry, showPath: Boolean, a: FileActions) {
     var menu by remember { mutableStateOf(false) }
     val ext = e.name.substringAfterLast('.', "").take(4).uppercase()
     val tint = tintFor(ext)
@@ -720,15 +912,16 @@ private fun FileRow(e: Entry, showPath: Boolean, onDownload: (Entry) -> Unit, on
         Row(
             Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp))
                 .background(if (checked) MaterialTheme.colorScheme.primaryContainer else Color.Transparent)
-                .onGloballyPositioned { tileBounds[e.id] = it.boundsInRoot() }
                 .combinedClickable(
                     onLongClick = { sel.toggle(e.id) },
-                    onClick = { if (sel.active) sel.toggle(e.id) else if (kind == Kind.OTHER) menu = true else onOpen(e) },
+                    onClick = { if (sel.active) sel.toggle(e.id) else if (kind == Kind.OTHER) menu = true else a.onOpen(e) },
                 )
                 .padding(start = 12.dp, top = 10.dp, bottom = 10.dp, end = 4.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            Tile(tint) { Text(ext.ifEmpty { "FILE" }, fontSize = 11.sp, fontWeight = FontWeight.SemiBold, color = tint) }
+            Box(Modifier.onGloballyPositioned { tileBounds[e.id] = it.boundsInRoot() }) {
+                Tile(tint) { Thumb(e, Modifier.fillMaxSize()) { Text(ext.ifEmpty { "FILE" }, fontSize = 11.sp, fontWeight = FontWeight.SemiBold, color = tint) } }
+            }
             Spacer(Modifier.size(14.dp))
             Column(Modifier.weight(1f)) {
                 Text(e.name, style = MaterialTheme.typography.bodyLarge, maxLines = 1, overflow = TextOverflow.Ellipsis)
@@ -739,22 +932,7 @@ private fun FileRow(e: Entry, showPath: Boolean, onDownload: (Entry) -> Unit, on
                 Icon(Icons.Default.MoreVert, contentDescription = "Opsi", tint = MaterialTheme.colorScheme.onSurfaceVariant)
             }
         }
-        DropdownMenu(
-            expanded = menu, onDismissRequest = { menu = false },
-            shape = RoundedCornerShape(16.dp), containerColor = MaterialTheme.colorScheme.surface,
-        ) {
-            if (kind != Kind.OTHER) DropdownMenuItem(
-                text = { Text(if (kind == Kind.IMAGE) "Buka" else "Putar") },
-                onClick = { menu = false; onOpen(e) },
-            )
-            DropdownMenuItem(text = { Text("Ganti nama") }, onClick = { menu = false; onRename(e) })
-            DropdownMenuItem(text = { Text("Pindahkan") }, onClick = { menu = false; onMove(e) })
-            DropdownMenuItem(text = { Text("Unduh") }, onClick = { menu = false; onDownload(e) })
-            DropdownMenuItem(
-                text = { Text("Hapus", color = MaterialTheme.colorScheme.primary) },
-                onClick = { menu = false; onDelete(e) },
-            )
-        }
+        FileMenu(menu, { menu = false }, e, a)
     }
 }
 

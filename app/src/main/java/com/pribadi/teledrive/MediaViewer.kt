@@ -1,6 +1,8 @@
 package com.pribadi.teledrive
 
 import android.graphics.Bitmap
+import androidx.compose.material.icons.filled.Share
+import androidx.compose.ui.graphics.asAndroidBitmap
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.graphics.vector.PathParser
 import androidx.compose.ui.graphics.SolidColor
@@ -308,16 +310,35 @@ fun MediaViewer(drive: Drive, start: Entry, gallery: List<Entry>, onClose: () ->
                 Modifier.padding(horizontal = 4.dp, vertical = 4.dp), color = Color(0xB3FFFFFF), style = MaterialTheme.typography.bodySmall,
             )
             Spacer(Modifier.height(12.dp))
-            Row(
-                Modifier.fillMaxWidth().clip(RoundedCornerShape(18.dp)).background(Color(0xFF262626))
-                    .clickable { menu = false; save(e) }.padding(horizontal = 20.dp, vertical = 18.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Icon(DownloadIcon, null, tint = Color.White)
-                Spacer(Modifier.width(14.dp))
-                Text("Simpan ke perangkat", Modifier.weight(1f), color = Color.White, style = MaterialTheme.typography.titleMedium)
+            SheetRow("Simpan ke perangkat", DownloadIcon) { menu = false; save(e) }
+            Spacer(Modifier.height(8.dp))
+            SheetRow("Bagikan", Icons.Default.Share) {
+                menu = false
+                scope.launch {
+                    try {
+                        val i = withContext(Dispatchers.IO) { Drive.of(context).externalIntent(context, e, false) {} }
+                        context.startActivity(i)
+                    } catch (x: CancellationException) {
+                        throw x
+                    } catch (x: Exception) {
+                        Toast.makeText(context, "Gagal: ${x.message}", Toast.LENGTH_SHORT).show()
+                    }
+                }
             }
         }
+    }
+}
+
+@Composable
+private fun SheetRow(label: String, icon: ImageVector, onClick: () -> Unit) {
+    Row(
+        Modifier.fillMaxWidth().clip(RoundedCornerShape(18.dp)).background(Color(0xFF262626)).clickable(onClick = onClick)
+            .padding(horizontal = 20.dp, vertical = 18.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Icon(icon, null, tint = Color.White)
+        Spacer(Modifier.width(14.dp))
+        Text(label, Modifier.weight(1f), color = Color.White, style = MaterialTheme.typography.titleMedium)
     }
 }
 
@@ -386,7 +407,10 @@ private fun ImageContent(drive: Drive, e: Entry) {
         if (bmp != null) return@LaunchedEffect
         try {
             val r = withContext(Dispatchers.IO) { decode(drive.preview(e) {}) }
-            if (r == null) err = "Format gambar ini tidak didukung. Coba unduh filenya." else { memory.put(e.id, r); bmp = r }
+            if (r == null) err = "Format gambar ini tidak didukung. Coba unduh filenya." else {
+                memory.put(e.id, r); bmp = r
+                withContext(Dispatchers.IO) { drive.cacheThumb(e, r.asAndroidBitmap()) }
+            }
         } catch (x: CancellationException) {
             throw x
         } catch (x: Exception) {
