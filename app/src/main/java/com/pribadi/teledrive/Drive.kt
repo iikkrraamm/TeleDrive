@@ -364,7 +364,7 @@ class Drive(private val ctx: Context) {
     }
 
     private val previews get() = File(ctx.cacheDir, "preview")
-    fun cacheSize(): Long = (previews.listFiles().orEmpty() + thumbs.listFiles().orEmpty()).sumOf { it.length() }
+    fun cacheSize(): Long = (previews.listFiles().orEmpty().toList() + thumbs.listFiles().orEmpty().toList()).sumOf { it.length() }
     fun clearCache() {
         previews.listFiles()?.forEach { it.delete() }
         thumbs.listFiles()?.forEach { it.delete() }
