@@ -1,6 +1,8 @@
 package com.pribadi.teledrive
 
 import android.content.Intent
+import androidx.compose.foundation.Image
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.draw.clip
 import android.net.Uri
 import androidx.activity.compose.BackHandler
@@ -98,6 +100,7 @@ fun AboutPage(onBack: () -> Unit) {
     val context = LocalContext.current
     val version = remember { runCatching { context.packageManager.getPackageInfo(context.packageName, 0).versionName }.getOrNull() ?: "-" }
     Page("Tentang", onBack) {
+        Image(painterResource(R.drawable.logo), null, Modifier.padding(top = 8.dp).size(96.dp))
         Text("TeleDrive", style = MaterialTheme.typography.headlineMedium, modifier = Modifier.padding(top = 8.dp))
         Text("Versi $version", color = MaterialTheme.colorScheme.onSurfaceVariant)
         Section("Tentang aplikasi") {

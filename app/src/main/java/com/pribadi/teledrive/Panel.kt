@@ -1,6 +1,8 @@
 package com.pribadi.teledrive
 
 import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.Image
+import androidx.compose.ui.res.painterResource
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.FastOutSlowInEasing
@@ -137,9 +139,13 @@ fun PanelContent(
     Column(Modifier.fillMaxSize().padding(horizontal = 20.dp)) {
         Spacer(Modifier.height(28.dp))
         Stagger(progress, 0) {
-            Column {
-                Text("TeleDrive", style = MaterialTheme.typography.headlineMedium)
-                Text("Penyimpanan pribadi", color = scheme.onSurfaceVariant)
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Image(painterResource(R.drawable.logo), null, Modifier.size(52.dp))
+                Spacer(Modifier.width(12.dp))
+                Column {
+                    Text("TeleDrive", style = MaterialTheme.typography.headlineMedium)
+                    Text("Penyimpanan pribadi", color = scheme.onSurfaceVariant)
+                }
             }
         }
         Spacer(Modifier.height(24.dp))
