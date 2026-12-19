@@ -1,6 +1,16 @@
 package com.pribadi.teledrive
 
 import android.os.Bundle
+import android.app.Activity
+import android.widget.Toast
+import androidx.compose.foundation.draganddrop.dragAndDropTarget
+import androidx.compose.ui.draganddrop.DragAndDropEvent
+import androidx.compose.ui.draganddrop.DragAndDropTarget
+import androidx.compose.ui.draganddrop.toAndroidDragEvent
+import androidx.compose.ui.draganddrop.mimeTypes
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.foundation.layout.safeDrawingPadding
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.SideEffect
 import androidx.compose.ui.graphics.luminance
 import androidx.core.view.WindowCompat
@@ -184,6 +194,7 @@ private fun tintFor(ext: String): Color = when (ext.lowercase()) {
 }
 
 @Composable
+@OptIn(ExperimentalFoundationApi::class)
 fun App(drive: Drive, scope: CoroutineScope, shared: List<Uri>, themeMode: String, onTheme: (String) -> Unit, onSharedDone: () -> Unit) {
     var moving by remember { mutableStateOf<List<Entry>?>(null) }
     val panelState = remember { SidePanelState() }
@@ -236,11 +247,43 @@ fun App(drive: Drive, scope: CoroutineScope, shared: List<Uri>, themeMode: Strin
         if (query.isNotEmpty()) query = "" else folder = parentOf(folder)
     }
 
+    // Drag & drop dari aplikasi lain (mode layar terpisah / jendela mengambang): langsung unggah ke folder ini
+    var dropping by remember { mutableStateOf(false) }
+    val activity = LocalContext.current as Activity
+    val handleDrop = rememberUpdatedState<(DragAndDropEvent) -> Boolean>({ event ->
+        val raw = event.toAndroidDragEvent()
+        val clip = raw.clipData
+        val uris = (0 until (clip?.itemCount ?: 0)).mapNotNull { clip!!.getItemAt(it).uri }
+            .filter { it.scheme == "content" && it.authority?.startsWith(activity.packageName) != true }
+        when {
+            uris.isEmpty() -> false
+            !ready || !unlocked -> false
+            busy -> { Toast.makeText(activity, "Tunggu unggahan yang sedang berjalan selesai", Toast.LENGTH_SHORT).show(); false }
+            else -> {
+                val perm = activity.requestDragAndDropPermissions(raw)
+                val target = folder
+                run("Menyiapkan unggahan…") { p ->
+                    try { uris.forEach { drive.upload(it, target, p) } } finally { perm?.release() }
+                }
+                true
+            }
+        }
+    })
+    val dropTarget = remember {
+        object : DragAndDropTarget {
+            override fun onEntered(event: DragAndDropEvent) { dropping = true }
+            override fun onExited(event: DragAndDropEvent) { dropping = false }
+            override fun onEnded(event: DragAndDropEvent) { dropping = false }
+            override fun onDrop(event: DragAndDropEvent): Boolean { dropping = false; return handleDrop.value(event) }
+        }
+    }
+
     BackHandler(enabled = sel.active) { sel.ids = emptySet() }
     LaunchedEffect(folder, query) { sel.ids = emptySet() }
 
     SidePanel(
         state = panelState,
+        modifier = Modifier.dragAndDropTarget(shouldStartDragAndDrop = { it.mimeTypes().isNotEmpty() }, target = dropTarget),
         enabled = ready && unlocked,
         panel = { progress ->
             PanelContent(
@@ -311,6 +354,20 @@ fun App(drive: Drive, scope: CoroutineScope, shared: List<Uri>, themeMode: Strin
     }
 
     }
+    }
+
+    AnimatedVisibility(dropping && ready && unlocked, enter = fadeIn(tween(150)), exit = fadeOut(tween(150))) {
+        Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.55f)).safeDrawingPadding().padding(20.dp)) {
+            Box(
+                Modifier.fillMaxSize().border(2.dp, MaterialTheme.colorScheme.primary, RoundedCornerShape(28.dp)),
+                contentAlignment = Alignment.Center,
+            ) {
+                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                    Text("Lepaskan untuk mengunggah", color = Color.White, style = MaterialTheme.typography.titleLarge)
+                    Text("ke /$folder", color = Color.White.copy(alpha = 0.8f))
+                }
+            }
+        }
     }
 
     AnimatedVisibility(page != null, enter = slideInHorizontally(tween(260)) { it / 3 } + fadeIn(tween(220)), exit = slideOutHorizontally(tween(200)) { it / 3 } + fadeOut(tween(160))) {

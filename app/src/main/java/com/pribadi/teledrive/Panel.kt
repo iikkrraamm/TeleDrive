@@ -48,7 +48,7 @@ class SidePanelState {
 // Panel di belakang; konten utama menjadi kartu yang bergeser, mengecil, dan membulat
 @Composable
 fun SidePanel(
-    state: SidePanelState, enabled: Boolean,
+    state: SidePanelState, enabled: Boolean, modifier: Modifier = Modifier,
     panel: @Composable (progress: () -> Float) -> Unit,
     content: @Composable () -> Unit,
 ) {
@@ -58,7 +58,7 @@ fun SidePanel(
     BackHandler(enabled = state.isOpen) { scope.launch { state.close() } }
 
     BoxWithConstraints(
-        Modifier.fillMaxSize().background(panelBg)
+        modifier.fillMaxSize().background(panelBg)
             // ketuk area kosong di panel (di luar menu) untuk menutup
             .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null, enabled = state.isOpen) { scope.launch { state.close() } },
     ) {
