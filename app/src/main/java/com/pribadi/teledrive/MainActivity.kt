@@ -1,6 +1,7 @@
 package com.pribadi.teledrive
 
 import android.os.Bundle
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.animation.Crossfade
 import androidx.compose.material.icons.filled.Menu
 import androidx.compose.material.icons.filled.Info
@@ -172,6 +173,7 @@ private fun tintFor(ext: String): Color = when (ext.lowercase()) {
 fun App(drive: Drive, scope: CoroutineScope, shared: List<Uri>, onSharedDone: () -> Unit) {
     var moving by remember { mutableStateOf<List<Entry>?>(null) }
     val drawer = rememberDrawerState(DrawerValue.Closed)
+    val uiScope = rememberCoroutineScope() // butuh frame clock; lifecycleScope tidak punya
     var page by remember { mutableStateOf<String?>(null) }
     var lastPage by remember { mutableStateOf("about") }
     if (page != null) lastPage = page!!
@@ -231,12 +233,12 @@ fun App(drive: Drive, scope: CoroutineScope, shared: List<Uri>, onSharedDone: ()
                 Text("TeleDrive", style = MaterialTheme.typography.headlineMedium, modifier = Modifier.padding(horizontal = 28.dp, vertical = 28.dp))
                 NavigationDrawerItem(
                     label = { Text("Pengaturan") }, icon = { Icon(Icons.Default.Settings, null) }, selected = false,
-                    onClick = { scope.launch { drawer.close() }; page = "settings" },
+                    onClick = { uiScope.launch { drawer.close() }; page = "settings" },
                     modifier = Modifier.padding(horizontal = 12.dp),
                 )
                 NavigationDrawerItem(
                     label = { Text("Tentang") }, icon = { Icon(Icons.Default.Info, null) }, selected = false,
-                    onClick = { scope.launch { drawer.close() }; page = "about" },
+                    onClick = { uiScope.launch { drawer.close() }; page = "about" },
                     modifier = Modifier.padding(horizontal = 12.dp),
                 )
             }
@@ -288,7 +290,7 @@ fun App(drive: Drive, scope: CoroutineScope, shared: List<Uri>, onSharedDone: ()
         } else {
             Explorer(
                 pad = pad, files = files, folder = folder, query = query, progress = progress,
-                onMenu = { scope.launch { drawer.open() } },
+                onMenu = { uiScope.launch { drawer.open() } },
                 onFolder = { folder = it },
                 onQuery = { query = it },
                 onNewFolder = { newFolderDialog = true },

@@ -1,6 +1,9 @@
 package com.pribadi.teledrive
 
 import android.graphics.Bitmap
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.graphics.vector.PathParser
+import androidx.compose.ui.graphics.SolidColor
 import android.view.View
 import android.view.WindowManager
 import androidx.core.view.WindowInsetsCompat
@@ -129,6 +132,13 @@ fun kindOf(name: String): Kind = when (name.substringAfterLast('.', "").lowercas
 // Cache memori untuk gambar yang sudah didekode, agar geser bolak-balik instan
 val memory = object : LruCache<Long, ImageBitmap>((Runtime.getRuntime().maxMemory() / 1024 / 6).toInt()) {
     override fun sizeOf(key: Long, value: ImageBitmap) = value.width * value.height * 4 / 1024
+}
+
+// Ikon unduh (panah ke baki), tanpa dependensi icons-extended
+val DownloadIcon: ImageVector by lazy {
+    ImageVector.Builder(defaultWidth = 24.dp, defaultHeight = 24.dp, viewportWidth = 24f, viewportHeight = 24f)
+        .addPath(PathParser().parsePathString("M5,20h14v-2H5V20z M19,9h-4V3H9v6H5l7,7L19,9z").toNodes(), fill = SolidColor(Color.Black))
+        .build()
 }
 
 // Posisi item di daftar, sebagai titik asal animasi buka/tutup
@@ -277,7 +287,7 @@ fun MediaViewer(drive: Drive, start: Entry, gallery: List<Entry>, onClose: () ->
                         .padding(start = 18.dp, end = 20.dp, top = 14.dp, bottom = 14.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Icon(Icons.Default.KeyboardArrowDown, null, tint = Color.White)
+                    Icon(DownloadIcon, null, tint = Color.White)
                     Spacer(Modifier.width(6.dp))
                     Text("Simpan", color = Color.White, style = MaterialTheme.typography.titleSmall)
                 }
@@ -303,8 +313,9 @@ fun MediaViewer(drive: Drive, start: Entry, gallery: List<Entry>, onClose: () ->
                     .clickable { menu = false; save(e) }.padding(horizontal = 20.dp, vertical = 18.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
+                Icon(DownloadIcon, null, tint = Color.White)
+                Spacer(Modifier.width(14.dp))
                 Text("Simpan ke perangkat", Modifier.weight(1f), color = Color.White, style = MaterialTheme.typography.titleMedium)
-                Icon(Icons.Default.KeyboardArrowDown, null, tint = Color.White)
             }
         }
     }
