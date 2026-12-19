@@ -57,7 +57,11 @@ fun SidePanel(
     val panelBg = if (dark) Color(0xFF1B1B1A) else MaterialTheme.colorScheme.surfaceVariant
     BackHandler(enabled = state.isOpen) { scope.launch { state.close() } }
 
-    BoxWithConstraints(Modifier.fillMaxSize().background(panelBg)) {
+    BoxWithConstraints(
+        Modifier.fillMaxSize().background(panelBg)
+            // ketuk area kosong di panel (di luar menu) untuk menutup
+            .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null, enabled = state.isOpen) { scope.launch { state.close() } },
+    ) {
         val panelW = maxWidth * 0.78f
         val panelPx = with(LocalDensity.current) { panelW.toPx() }
         val dragState = rememberDraggableState { dx ->
