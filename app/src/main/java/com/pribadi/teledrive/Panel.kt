@@ -18,6 +18,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material3.Icon
+import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -64,7 +65,9 @@ fun SidePanel(
             if (v > 900f || (v > -900f && state.progress.value > 0.5f)) state.open() else state.close()
         }
 
-        Box(Modifier.fillMaxHeight().width(panelW).safeDrawingPadding()) { panel { state.progress.value } }
+        Box(Modifier.fillMaxHeight().width(panelW).safeDrawingPadding()) {
+            CompositionLocalProvider(LocalContentColor provides MaterialTheme.colorScheme.onBackground) { panel { state.progress.value } }
+        }
 
         Box(
             Modifier.fillMaxSize().graphicsLayer {
@@ -74,18 +77,15 @@ fun SidePanel(
                 scaleX = s; scaleY = s
                 shape = RoundedCornerShape((30f * p).dp)
                 clip = true
-                shadowElevation = 40f * p
-            }.background(MaterialTheme.colorScheme.background),
+                shadowElevation = 20f * p
+            }.background(MaterialTheme.colorScheme.background)
+                .draggable(dragState, Orientation.Horizontal, enabled = enabled, onDragStopped = { onStop(it) }),
         ) {
             content()
             if (state.visible) Box(
                 Modifier.fillMaxSize()
                     .draggable(dragState, Orientation.Horizontal, onDragStopped = { onStop(it) })
                     .clickable(remember { MutableInteractionSource() }, null) { scope.launch { state.close() } },
-            )
-            if (enabled && !state.visible) Box(
-                Modifier.align(Alignment.CenterStart).fillMaxHeight().width(48.dp)
-                    .draggable(dragState, Orientation.Horizontal, onDragStopped = { onStop(it) }),
             )
         }
     }
@@ -106,7 +106,7 @@ private fun PanelItem(icon: ImageVector, label: String, onClick: () -> Unit) {
         Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp)).clickable(onClick = onClick).padding(horizontal = 14.dp, vertical = 15.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Icon(icon, null, tint = MaterialTheme.colorScheme.onSurface)
+        Icon(icon, null)
         Spacer(Modifier.width(16.dp))
         Text(label, style = MaterialTheme.typography.titleMedium)
     }
