@@ -1,6 +1,15 @@
 package com.pribadi.teledrive
 
 import android.os.Bundle
+import androidx.compose.animation.Crossfade
+import androidx.compose.material.icons.filled.Menu
+import androidx.compose.material.icons.filled.Info
+import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material3.ModalNavigationDrawer
+import androidx.compose.material3.ModalDrawerSheet
+import androidx.compose.material3.NavigationDrawerItem
+import androidx.compose.material3.DrawerValue
+import androidx.compose.material3.rememberDrawerState
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.boundsInRoot
 import androidx.compose.foundation.ExperimentalFoundationApi
@@ -142,7 +151,7 @@ class MainActivity : ComponentActivity() {
 private fun depth(path: String) = if (path.isEmpty()) 0 else path.count { it == '/' } + 1
 private fun parentOf(path: String) = path.substringBeforeLast('/', "")
 
-private fun formatSize(b: Long): String = when {
+fun formatSize(b: Long): String = when {
     b < 1024 -> "$b B"
     b < 1024 * 1024 -> "${b / 1024} KB"
     b < 1024L * 1024 * 1024 -> String.format(Locale.US, "%.1f MB", b / 1048576.0)
@@ -162,6 +171,10 @@ private fun tintFor(ext: String): Color = when (ext.lowercase()) {
 @Composable
 fun App(drive: Drive, scope: CoroutineScope, shared: List<Uri>, onSharedDone: () -> Unit) {
     var moving by remember { mutableStateOf<List<Entry>?>(null) }
+    val drawer = rememberDrawerState(DrawerValue.Closed)
+    var page by remember { mutableStateOf<String?>(null) }
+    var lastPage by remember { mutableStateOf("about") }
+    if (page != null) lastPage = page!!
     var deletingMany by remember { mutableStateOf(false) }
     val sel = remember { Selection() }
     var ready by remember { mutableStateOf(drive.prefs.contains("token")) }
@@ -210,6 +223,25 @@ fun App(drive: Drive, scope: CoroutineScope, shared: List<Uri>, onSharedDone: ()
     BackHandler(enabled = sel.active) { sel.ids = emptySet() }
     LaunchedEffect(folder, query) { sel.ids = emptySet() }
 
+    ModalNavigationDrawer(
+        drawerState = drawer,
+        gesturesEnabled = ready && unlocked,
+        drawerContent = {
+            ModalDrawerSheet {
+                Text("TeleDrive", style = MaterialTheme.typography.headlineMedium, modifier = Modifier.padding(horizontal = 28.dp, vertical = 28.dp))
+                NavigationDrawerItem(
+                    label = { Text("Pengaturan") }, icon = { Icon(Icons.Default.Settings, null) }, selected = false,
+                    onClick = { scope.launch { drawer.close() }; page = "settings" },
+                    modifier = Modifier.padding(horizontal = 12.dp),
+                )
+                NavigationDrawerItem(
+                    label = { Text("Tentang") }, icon = { Icon(Icons.Default.Info, null) }, selected = false,
+                    onClick = { scope.launch { drawer.close() }; page = "about" },
+                    modifier = Modifier.padding(horizontal = 12.dp),
+                )
+            }
+        },
+    ) {
     CompositionLocalProvider(LocalSelection provides sel) {
     Scaffold(
         bottomBar = {
@@ -256,6 +288,7 @@ fun App(drive: Drive, scope: CoroutineScope, shared: List<Uri>, onSharedDone: ()
         } else {
             Explorer(
                 pad = pad, files = files, folder = folder, query = query, progress = progress,
+                onMenu = { scope.launch { drawer.open() } },
                 onFolder = { folder = it },
                 onQuery = { query = it },
                 onNewFolder = { newFolderDialog = true },
@@ -269,6 +302,18 @@ fun App(drive: Drive, scope: CoroutineScope, shared: List<Uri>, onSharedDone: ()
         }
     }
 
+    }
+    }
+
+    AnimatedVisibility(page != null, enter = slideInHorizontally(tween(260)) { it / 3 } + fadeIn(tween(220)), exit = slideOutHorizontally(tween(200)) { it / 3 } + fadeOut(tween(160))) {
+        when (lastPage) {
+            "settings" -> SettingsPage(drive, { page = null }) {
+                page = null
+                drive.resetConfig()
+                ready = false; unlocked = false; files = emptyList(); folder = ""; query = ""
+            }
+            else -> AboutPage { page = null }
+        }
     }
 
     viewing?.let { e ->
@@ -421,18 +466,22 @@ private fun Explorer(
     onFolder: (String) -> Unit, onQuery: (String) -> Unit, onNewFolder: () -> Unit,
     onDownload: (Entry) -> Unit, onDelete: (Entry) -> Unit,
     onRenameFile: (Entry) -> Unit, onRenameFolder: (String) -> Unit, onOpen: (Entry) -> Unit,
-    onMove: (Entry) -> Unit,
+    onMove: (Entry) -> Unit, onMenu: () -> Unit,
 ) {
     val scheme = MaterialTheme.colorScheme
     Column(Modifier.fillMaxSize().padding(pad)) {
         val atRoot = folder.isEmpty()
-        val titleStart by animateDpAsState(if (atRoot) 14.dp else 48.dp, tween(260), label = "titleStart")
+        val titleStart by animateDpAsState(48.dp, tween(260), label = "titleStart")
         val arrowAlpha by animateFloatAsState(if (atRoot) 0f else 1f, tween(260), label = "arrowAlpha")
         Box(Modifier.fillMaxWidth().padding(start = 8.dp, end = 20.dp, top = 12.dp).height(48.dp)) {
             IconButton(
-                onClick = { onFolder(parentOf(folder)) }, enabled = !atRoot,
-                modifier = Modifier.align(Alignment.CenterStart).alpha(arrowAlpha),
-            ) { Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Kembali") }
+                onClick = { if (atRoot) onMenu() else onFolder(parentOf(folder)) },
+                modifier = Modifier.align(Alignment.CenterStart),
+            ) {
+                Crossfade(atRoot, label = "navIcon") { root ->
+                    if (root) Icon(Icons.Default.Menu, contentDescription = "Menu") else Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Kembali")
+                }
+            }
             AnimatedContent(
                 targetState = if (atRoot) "TeleDrive" else folder.substringAfterLast('/'),
                 transitionSpec = { fadeIn(tween(220)) togetherWith fadeOut(tween(120)) },
@@ -599,7 +648,7 @@ private fun FileRow(e: Entry, showPath: Boolean, onDownload: (Entry) -> Unit, on
     val ext = e.name.substringAfterLast('.', "").take(4).uppercase()
     val tint = tintFor(ext)
     val kind = kindOf(e.name)
-    val meta = formatSize(e.size) + if (showPath) ", di /${e.folder}" else ""
+    val meta = listOfNotNull(formatDate(e.created), formatSize(e.size)).joinToString(" · ") + if (showPath) ", di /${e.folder}" else ""
     val sel = LocalSelection.current
     val checked = e.id in sel.ids
     Box {

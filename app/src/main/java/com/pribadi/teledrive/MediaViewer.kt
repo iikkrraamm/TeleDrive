@@ -1,6 +1,13 @@
 package com.pribadi.teledrive
 
 import android.graphics.Bitmap
+import android.view.View
+import android.view.WindowManager
+import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.WindowInsetsControllerCompat
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
+import androidx.compose.foundation.layout.width
 import android.graphics.BitmapFactory
 import android.graphics.Matrix
 import android.media.ExifInterface
@@ -120,7 +127,7 @@ fun kindOf(name: String): Kind = when (name.substringAfterLast('.', "").lowercas
 }
 
 // Cache memori untuk gambar yang sudah didekode, agar geser bolak-balik instan
-private val memory = object : LruCache<Long, ImageBitmap>((Runtime.getRuntime().maxMemory() / 1024 / 6).toInt()) {
+val memory = object : LruCache<Long, ImageBitmap>((Runtime.getRuntime().maxMemory() / 1024 / 6).toInt()) {
     override fun sizeOf(key: Long, value: ImageBitmap) = value.width * value.height * 4 / 1024
 }
 
@@ -136,7 +143,7 @@ fun MediaViewer(drive: Drive, start: Entry, gallery: List<Entry>, onClose: () ->
     val context = LocalContext.current
     val p = remember { Animatable(0f) }
     var drag by remember { mutableStateOf(Offset.Zero) }
-    var chrome by remember { mutableStateOf(kindOf(start.name) != Kind.IMAGE) }
+    var chrome by remember { mutableStateOf(false) }
     var menu by remember { mutableStateOf(false) }
     var closing by remember { mutableStateOf(false) }
 
@@ -148,17 +155,45 @@ fun MediaViewer(drive: Drive, start: Entry, gallery: List<Entry>, onClose: () ->
     LaunchedEffect(Unit) { p.animateTo(1f, tween(300, easing = FastOutSlowInEasing)) }
     BackHandler { close() }
 
-    // Ikon status bar putih di atas latar hitam, dikembalikan saat ditutup
+    // Imersif: status bar dan navigasi tersembunyi sampai layar diketuk; dikembalikan saat ditutup
     val view = LocalView.current
+    val window = (view.context as Activity).window
+    val bars = remember { WindowCompat.getInsetsController(window, view) }
     DisposableEffect(Unit) {
-        val window = (view.context as Activity).window
-        val bars = WindowCompat.getInsetsController(window, view)
         val status = bars.isAppearanceLightStatusBars
         val nav = bars.isAppearanceLightNavigationBars
+        val behavior = bars.systemBarsBehavior
+        val cutout = if (Build.VERSION.SDK_INT >= 28) window.attributes.layoutInDisplayCutoutMode else 0
         bars.isAppearanceLightStatusBars = false
         bars.isAppearanceLightNavigationBars = false
+        bars.systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+        if (Build.VERSION.SDK_INT >= 28) window.attributes = window.attributes.apply {
+            layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
+        }
         if (Build.VERSION.SDK_INT >= 29) window.isNavigationBarContrastEnforced = false
-        onDispose { bars.isAppearanceLightStatusBars = status; bars.isAppearanceLightNavigationBars = nav }
+        onDispose {
+            bars.show(WindowInsetsCompat.Type.systemBars())
+            bars.isAppearanceLightStatusBars = status
+            bars.isAppearanceLightNavigationBars = nav
+            bars.systemBarsBehavior = behavior
+            if (Build.VERSION.SDK_INT >= 28) window.attributes = window.attributes.apply { layoutInDisplayCutoutMode = cutout }
+        }
+    }
+    LaunchedEffect(chrome) {
+        if (chrome) bars.show(WindowInsetsCompat.Type.systemBars()) else bars.hide(WindowInsetsCompat.Type.systemBars())
+    }
+
+    fun save(e: Entry) {
+        scope.launch {
+            val message = try {
+                withContext(Dispatchers.IO) { saveToGallery(context, drive, e) }
+            } catch (x: CancellationException) {
+                throw x
+            } catch (x: Exception) {
+                "Gagal menyimpan: ${x.message}"
+            }
+            Toast.makeText(context, message, Toast.LENGTH_SHORT).show()
+        }
     }
 
     Box(Modifier.fillMaxSize().drawBehind {
@@ -203,7 +238,7 @@ fun MediaViewer(drive: Drive, start: Entry, gallery: List<Entry>, onClose: () ->
                     }
                     .pointerInput(Unit) {
                         detectTapGestures(
-                            onTap = { chrome = !chrome },
+                            onTap = { if (kindOf(e.name) == Kind.IMAGE) chrome = !chrome },
                             onDoubleTap = { if (scale > 1f) { scale = 1f; offset = Offset.Zero } else scale = 2.5f },
                         )
                     },
@@ -221,42 +256,54 @@ fun MediaViewer(drive: Drive, start: Entry, gallery: List<Entry>, onClose: () ->
                     translationY = dy * (1 - t) + (offset.y + drag.y) * t
                     alpha = (t * 2f).coerceAtMost(1f)
                 }) {
-                    if (kindOf(e.name) == Kind.IMAGE) ImageContent(drive, e) else PlayerContent(drive, e)
+                    if (kindOf(e.name) == Kind.IMAGE) ImageContent(drive, e) else PlayerContent(drive, e) { chrome = it }
                 }
             }
         }
+        // Tombol melayang di bawah, mudah dijangkau ibu jari
         AnimatedVisibility(
             chrome && !closing && drag == Offset.Zero,
-            Modifier.align(Alignment.TopEnd).statusBarsPadding().padding(12.dp),
-            enter = fadeIn() + scaleIn(initialScale = 0.8f), exit = fadeOut() + scaleOut(targetScale = 0.8f),
+            Modifier.align(Alignment.BottomCenter),
+            enter = fadeIn() + slideInVertically { it / 2 }, exit = fadeOut() + slideOutVertically { it / 2 },
         ) {
-            Box(
-                Modifier.size(40.dp).clip(CircleShape).background(Color(0x99262626)).clickable { menu = true },
-                contentAlignment = Alignment.Center,
-            ) { Icon(Icons.Default.MoreVert, "Opsi", tint = Color.White) }
+            val video = kindOf(images[pager.currentPage].name) != Kind.IMAGE
+            Row(
+                Modifier.navigationBarsPadding().padding(bottom = if (video) 88.dp else 24.dp)
+                    .clip(RoundedCornerShape(32.dp)).background(Color(0xCC262626)),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Row(
+                    Modifier.clip(RoundedCornerShape(32.dp)).clickable { save(images[pager.currentPage]) }
+                        .padding(start = 18.dp, end = 20.dp, top = 14.dp, bottom = 14.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Icon(Icons.Default.KeyboardArrowDown, null, tint = Color.White)
+                    Spacer(Modifier.width(6.dp))
+                    Text("Simpan", color = Color.White, style = MaterialTheme.typography.titleSmall)
+                }
+                Box(Modifier.width(1.dp).height(22.dp).background(Color(0x33FFFFFF)))
+                Box(Modifier.size(52.dp).clip(CircleShape).clickable { menu = true }, contentAlignment = Alignment.Center) {
+                    Icon(Icons.Default.MoreVert, "Opsi", tint = Color.White)
+                }
+            }
         }
     }
 
     if (menu) ModalBottomSheet(onDismissRequest = { menu = false }, containerColor = Color(0xFF181818)) {
         val e = images[pager.currentPage]
-        Column(Modifier.fillMaxWidth().padding(16.dp).navigationBarsPadding()) {
+        Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp).padding(bottom = 16.dp).navigationBarsPadding()) {
+            Text(e.name, Modifier.padding(horizontal = 4.dp), color = Color.White, style = MaterialTheme.typography.titleMedium, maxLines = 2, overflow = TextOverflow.Ellipsis)
+            Text(
+                listOf(formatSize(e.size), formatDateTime(e.created)).joinToString(" · "),
+                Modifier.padding(horizontal = 4.dp, vertical = 4.dp), color = Color(0xB3FFFFFF), style = MaterialTheme.typography.bodySmall,
+            )
+            Spacer(Modifier.height(12.dp))
             Row(
-                Modifier.fillMaxWidth().clip(RoundedCornerShape(18.dp)).background(Color(0xFF262626)).clickable {
-                    menu = false
-                    scope.launch {
-                        val message = try {
-                            withContext(Dispatchers.IO) { saveToGallery(context, drive, e) }
-                        } catch (x: CancellationException) {
-                            throw x
-                        } catch (x: Exception) {
-                            "Gagal menyimpan: ${x.message}"
-                        }
-                        Toast.makeText(context, message, Toast.LENGTH_SHORT).show()
-                    }
-                }.padding(horizontal = 20.dp, vertical = 18.dp),
+                Modifier.fillMaxWidth().clip(RoundedCornerShape(18.dp)).background(Color(0xFF262626))
+                    .clickable { menu = false; save(e) }.padding(horizontal = 20.dp, vertical = 18.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                Text("Simpan", Modifier.weight(1f), color = Color.White, style = MaterialTheme.typography.titleMedium)
+                Text("Simpan ke perangkat", Modifier.weight(1f), color = Color.White, style = MaterialTheme.typography.titleMedium)
                 Icon(Icons.Default.KeyboardArrowDown, null, tint = Color.White)
             }
         }
@@ -345,7 +392,7 @@ private fun ImageContent(drive: Drive, e: Entry) {
 
 @androidx.annotation.OptIn(UnstableApi::class)
 @Composable
-private fun PlayerContent(drive: Drive, e: Entry) {
+private fun PlayerContent(drive: Drive, e: Entry, onController: (Boolean) -> Unit) {
     val ctx = LocalContext.current
     var err by remember { mutableStateOf<String?>(null) }
     val player = remember(e) {
@@ -372,7 +419,10 @@ private fun PlayerContent(drive: Drive, e: Entry) {
                 PlayerView(c).apply {
                     setPlayer(player)
                     setShowBuffering(PlayerView.SHOW_BUFFERING_ALWAYS)
-                    controllerShowTimeoutMs = 3000
+                    controllerShowTimeoutMs = 3500
+                    controllerAutoShow = false
+                    hideController()
+                    setControllerVisibilityListener(PlayerView.ControllerVisibilityListener { v -> onController(v == View.VISIBLE) })
                 }
             },
             modifier = Modifier.fillMaxSize(),

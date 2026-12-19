@@ -19,7 +19,7 @@ internal const val CHUNK = 19 * 1024 * 1024
 data class Part(val fileId: String, val msgId: Long)
 data class BotInfo(val id: Long, val username: String, val name: String)
 data class ChatInfo(val id: Long, val title: String, val type: String, val username: String?)
-data class Entry(val name: String, val folder: String, val size: Long, val parts: List<Part>, val uid: String? = null)
+data class Entry(val name: String, val folder: String, val size: Long, val parts: List<Part>, val uid: String? = null, val created: Long = 0L)
 
 class Drive(private val ctx: Context) {
     val prefs = ctx.getSharedPreferences("cfg", Context.MODE_PRIVATE)
@@ -78,7 +78,7 @@ class Drive(private val ctx: Context) {
             val p = o.getJSONArray("parts")
             Entry(o.getString("name"), o.getString("folder"), o.getLong("size"), List(p.length()) {
                 Part(p.getJSONObject(it).getString("id"), p.getJSONObject(it).getLong("msg"))
-            }, o.optString("uid").ifEmpty { null })
+            }, o.optString("uid").ifEmpty { null }, o.optLong("ts"))
         }
     }
 
@@ -87,7 +87,7 @@ class Drive(private val ctx: Context) {
         files.forEach { e ->
             val p = JSONArray()
             e.parts.forEach { p.put(JSONObject().put("id", it.fileId).put("msg", it.msgId)) }
-            a.put(JSONObject().put("name", e.name).put("folder", e.folder).put("size", e.size).put("parts", p).putOpt("uid", e.uid))
+            a.put(JSONObject().put("name", e.name).put("folder", e.folder).put("size", e.size).put("parts", p).putOpt("uid", e.uid).put("ts", e.created))
         }
         index.writeText(a.toString())
         backup()
@@ -169,7 +169,7 @@ class Drive(private val ctx: Context) {
             }
         }
         check(parts.isNotEmpty()) { "File kosong" }
-        save(list() + Entry(name, folder, size, parts, uid))
+        save(list() + Entry(name, folder, size, parts, uid, System.currentTimeMillis()))
     }
 
     fun download(e: Entry, to: Uri, progress: (String) -> Unit) {
@@ -270,6 +270,17 @@ class Drive(private val ctx: Context) {
         total = old.sumOf { it.length() } + f.length()
         for (x in old) { if (total <= 300L * 1024 * 1024) break; total -= x.length(); x.delete() }
         return f
+    }
+
+    private val previews get() = File(ctx.cacheDir, "preview")
+    fun cacheSize(): Long = previews.listFiles()?.sumOf { it.length() } ?: 0L
+    fun clearCache() { previews.listFiles()?.forEach { it.delete() }; memory.evictAll() }
+
+    // Hapus konfigurasi lokal; file di channel tidak disentuh dan bisa dipulihkan dengan kata sandi yang sama
+    fun resetConfig() {
+        prefs.edit().clear().apply()
+        index.delete()
+        clearCache()
     }
 
     fun move(items: List<Entry>, to: String) {
