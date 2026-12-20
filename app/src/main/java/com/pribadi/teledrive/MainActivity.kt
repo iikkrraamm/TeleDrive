@@ -835,6 +835,8 @@ class FileActions(
     val onOpen: (Entry) -> Unit, val onMove: (Entry) -> Unit, val onShare: (Entry) -> Unit, val onOpenWith: (Entry) -> Unit,
     val onFolder: (String) -> Unit, val onRenameFolder: (String) -> Unit,
     val locked: Set<String>, val visible: (String) -> Boolean, val onLockToggle: (String) -> Unit,
+    val vaultOpen: Boolean, val onHideVault: () -> Unit, val onPullSecret: () -> Unit, val hasLocks: Boolean,
+    val hasSecond: Boolean, val activeStore: Int, val onToggleStore: () -> Unit,
 )
 
 fun sortFiles(list: List<Entry>, key: String, asc: Boolean): List<Entry> {
