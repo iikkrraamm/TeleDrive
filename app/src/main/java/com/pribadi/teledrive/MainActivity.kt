@@ -592,7 +592,7 @@ fun App(drive: Drive, scope: CoroutineScope, shared: List<Uri>, themeMode: Strin
 
     moving?.let { items ->
         FolderSheet(if (items.size == 1) "Pindahkan ${items[0].name}" else "Pindahkan ${items.size} file",
-            "Pindahkan ke sini", files, folder, { moving = null }) { to ->
+            "Pindahkan ke sini", files.filter { f -> vaultOpen || drive.lockOnPath(f.folder).all { it in sessionUnlocked } }, folder, { moving = null }) { to ->
             moving = null
             sel.ids = emptySet()
             run("Memindahkan…") { drive.move(items, to) }
