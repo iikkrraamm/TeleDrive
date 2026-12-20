@@ -237,6 +237,30 @@ fun App(drive: Drive, scope: CoroutineScope, shared: List<Uri>, themeMode: Strin
     var sortKey by remember { mutableStateOf(drive.prefs.getString("sort", "name") ?: "name") }
     var sortAsc by remember { mutableStateOf(drive.prefs.getBoolean("asc", true)) }
     val notifPerm = rememberLauncherForActivityResult(RequestPermission()) { }
+    var noteDialog by remember { mutableStateOf(false) }
+    var sessionUnlocked by remember { mutableStateOf(setOf<String>()) }
+    var lockVersion by remember { mutableIntStateOf(0) }
+    val lockedPaths = remember(lockVersion) { drive.lockedPaths() }
+    var pinFor by remember { mutableStateOf<PinReq?>(null) }
+    var pinError by remember { mutableStateOf<String?>(null) }
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
+    DisposableEffect(lifecycle) {
+        // folder terkunci dikunci lagi setiap aplikasi ke latar belakang
+        val obs = LifecycleEventObserver { _, ev -> if (ev == Lifecycle.Event.ON_STOP) sessionUnlocked = emptySet() }
+        lifecycle.addObserver(obs)
+        onDispose { lifecycle.removeObserver(obs) }
+    }
+    fun openFolder(path: String) {
+        val pending = drive.lockOnPath(path).firstOrNull { it !in sessionUnlocked }
+        if (pending == null) folder = path
+        else { pinError = null; pinFor = PinReq(pending, PinMode.UNLOCK, path) }
+    }
+    fun toggleLock(path: String) {
+        if (busy) return
+        pinError = null
+        pinFor = PinReq(path, if (path in lockedPaths) PinMode.REMOVE else PinMode.SET, null)
+    }
+    val visible: (String) -> Boolean = { f -> drive.lockOnPath(f).all { it in sessionUnlocked } }
 
     fun startUpload(uris: List<Uri>, to: String) {
         if (Build.VERSION.SDK_INT >= 33 &&
@@ -387,6 +411,7 @@ fun App(drive: Drive, scope: CoroutineScope, shared: List<Uri>, themeMode: Strin
                 onCancel = if (progress == null && transfer != null) ({ Transfers.cancel = true }) else null,
                 onQuery = { query = it },
                 onNewFolder = { newFolderDialog = true },
+                onNote = { noteDialog = true },
                 onMenu = { uiScope.launch { panelState.open() } },
                 a = FileActions(
                     onDownload = { e -> target = e; create.launch(e.name) },
@@ -396,8 +421,9 @@ fun App(drive: Drive, scope: CoroutineScope, shared: List<Uri>, themeMode: Strin
                     onMove = { e -> if (!busy) moving = listOf(e) },
                     onShare = { e -> external(e, false) },
                     onOpenWith = { e -> external(e, true) },
-                    onFolder = { folder = it },
+                    onFolder = { openFolder(it) },
                     onRenameFolder = { p -> if (!busy) renameFolder = p },
+                    locked = lockedPaths, visible = visible, onLockToggle = { p -> toggleLock(p) },
                 ),
             )
         }
@@ -484,6 +510,56 @@ fun App(drive: Drive, scope: CoroutineScope, shared: List<Uri>, themeMode: Strin
             },
             dismissButton = { TextButton(onClick = { newFolderDialog = false }) { Text("Batal") } },
             containerColor = MaterialTheme.colorScheme.surface,
+        )
+    }
+
+    if (noteDialog) NoteDialog(
+        taken = { n -> files.any { it.folder == folder && it.name == n } },
+        onDismiss = { noteDialog = false },
+        onSave = { name, text ->
+            noteDialog = false
+            Transfers.enqueue(activity, Transfers.Job.Text(name, text.toByteArray(Charsets.UTF_8), folder))
+        },
+    )
+
+    pinFor?.let { req ->
+        val nm = req.path.substringAfterLast('/')
+        PinDialog(
+            title = when (req.mode) { PinMode.SET -> "Kunci folder"; PinMode.UNLOCK -> "Folder terkunci"; PinMode.REMOVE -> "Buka kunci folder" },
+            body = when (req.mode) {
+                PinMode.SET -> "Buat PIN 4–8 angka untuk “$nm”. PIN disimpan di perangkat ini saja. Kalau PIN lupa, folder tidak bisa dibuka lagi dari aplikasi."
+                PinMode.UNLOCK -> "Masukkan PIN untuk membuka “$nm”."
+                PinMode.REMOVE -> "Masukkan PIN untuk menghapus kunci dari “$nm”."
+            },
+            twoFields = req.mode == PinMode.SET,
+            error = pinError,
+            onDismiss = { pinFor = null },
+            onOk = { pin ->
+                uiScope.launch {
+                    when (req.mode) {
+                        PinMode.SET -> {
+                            withContext(Dispatchers.IO) { drive.setLock(req.path, pin) }
+                            lockVersion++
+                            sessionUnlocked = sessionUnlocked + req.path
+                            pinFor = null
+                        }
+                        PinMode.UNLOCK, PinMode.REMOVE -> {
+                            val ok = withContext(Dispatchers.IO) { drive.checkLock(req.path, pin) }
+                            if (!ok) pinError = "PIN salah"
+                            else if (req.mode == PinMode.REMOVE) {
+                                withContext(Dispatchers.IO) { drive.removeLock(req.path) }
+                                lockVersion++
+                                sessionUnlocked = sessionUnlocked - req.path
+                                pinFor = null
+                            } else {
+                                pinFor = null
+                                sessionUnlocked = sessionUnlocked + req.path
+                                req.then?.let { openFolder(it) }
+                            }
+                        }
+                    }
+                }
+            },
         )
     }
 
@@ -579,7 +655,7 @@ private fun RenameDialog(
 private fun Explorer(
     pad: PaddingValues, files: List<Entry>, folder: String, query: String, progress: String?,
     view: String, sortKey: String, sortAsc: Boolean, onView: (String) -> Unit, onSort: (String, Boolean) -> Unit,
-    onCancel: (() -> Unit)?, onQuery: (String) -> Unit, onNewFolder: () -> Unit, onMenu: () -> Unit, a: FileActions,
+    onCancel: (() -> Unit)?, onQuery: (String) -> Unit, onNewFolder: () -> Unit, onNote: () -> Unit, onMenu: () -> Unit, a: FileActions,
 ) {
     val scheme = MaterialTheme.colorScheme
     Column(Modifier.fillMaxSize().padding(pad)) {
@@ -614,6 +690,12 @@ private fun Explorer(
                 onClick = onNewFolder,
                 label = { Text("Folder baru") },
                 leadingIcon = { Icon(Icons.Default.Add, contentDescription = null, Modifier.size(18.dp)) },
+                shape = RoundedCornerShape(12.dp),
+            )
+            AssistChip(
+                onClick = onNote,
+                label = { Text("Catatan") },
+                leadingIcon = { Icon(Icons.Default.Edit, contentDescription = null, Modifier.size(18.dp)) },
                 shape = RoundedCornerShape(12.dp),
             )
             Box {
@@ -725,6 +807,7 @@ class FileActions(
     val onDownload: (Entry) -> Unit, val onDelete: (Entry) -> Unit, val onRename: (Entry) -> Unit,
     val onOpen: (Entry) -> Unit, val onMove: (Entry) -> Unit, val onShare: (Entry) -> Unit, val onOpenWith: (Entry) -> Unit,
     val onFolder: (String) -> Unit, val onRenameFolder: (String) -> Unit,
+    val locked: Set<String>, val visible: (String) -> Boolean, val onLockToggle: (String) -> Unit,
 )
 
 fun sortFiles(list: List<Entry>, key: String, asc: Boolean): List<Entry> {
@@ -745,10 +828,9 @@ private fun FileList(files: List<Entry>, folder: String, query: String, view: St
     val subs = if (searching) emptyList() else files.map { it.folder }
         .filter { it != folder && it.startsWith(prefix) }
         .map { it.removePrefix(prefix).substringBefore('/') }.distinct().sorted()
-    val shown = sortFiles(
-        if (searching) files.filter { it.name.contains(query, ignoreCase = true) } else files.filter { it.folder == folder },
-        sortKey, sortAsc,
-    )
+    val pool = if (searching) files.filter { a.visible(it.folder) && it.name.contains(query, ignoreCase = true) }
+        else files.filter { it.folder == folder }
+    val shown = sortFiles(pool, sortKey, sortAsc)
 
     if (subs.isEmpty() && shown.isEmpty()) {
         EmptyState(
@@ -758,6 +840,7 @@ private fun FileList(files: List<Entry>, folder: String, query: String, view: St
         return
     }
     val sel = LocalSelection.current
+    fun countOf(path: String) = if (path in a.locked) -1 else files.count { it.folder == path || it.folder.startsWith("$path/") }
     if (view == "grid") {
         val grid = rememberLazyGridState()
         LazyVerticalGrid(
@@ -768,7 +851,7 @@ private fun FileList(files: List<Entry>, folder: String, query: String, view: St
         ) {
             items(subs, key = { "d:$it" }) { s ->
                 val path = prefix + s
-                FolderTile(s, files.count { it.folder == path || it.folder.startsWith("$path/") }, { a.onFolder(path) }, { a.onRenameFolder(path) })
+                FolderTile(s, countOf(path), path in a.locked, { a.onFolder(path) }, { a.onRenameFolder(path) }, { a.onLockToggle(path) })
             }
             items(shown, key = { fileKey(it) }) { e -> FileTile(e, a) }
         }
@@ -780,7 +863,7 @@ private fun FileList(files: List<Entry>, folder: String, query: String, view: St
         ) {
             items(subs, key = { "d:$it" }) { s ->
                 val path = prefix + s
-                FolderRow(s, files.count { it.folder == path || it.folder.startsWith("$path/") }, { a.onFolder(path) }, { a.onRenameFolder(path) })
+                FolderRow(s, countOf(path), path in a.locked, { a.onFolder(path) }, { a.onRenameFolder(path) }, { a.onLockToggle(path) })
             }
             items(shown, key = { fileKey(it) }) { e -> FileRow(e, showPath = searching, a = a) }
         }
@@ -788,7 +871,7 @@ private fun FileList(files: List<Entry>, folder: String, query: String, view: St
 }
 
 @Composable
-private fun FolderRow(name: String, count: Int, onOpen: () -> Unit, onRename: () -> Unit) {
+private fun FolderRow(name: String, count: Int, locked: Boolean, onOpen: () -> Unit, onRename: () -> Unit, onLock: () -> Unit) {
     var menu by remember { mutableStateOf(false) }
     Box {
         Row(
@@ -800,8 +883,9 @@ private fun FolderRow(name: String, count: Int, onOpen: () -> Unit, onRename: ()
             Spacer(Modifier.size(14.dp))
             Column(Modifier.weight(1f)) {
                 Text(name, style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                Text("$count file", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Text(if (count < 0) "Terkunci" else "$count file", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
+            if (locked) Icon(Icons.Default.Lock, null, tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(18.dp))
             IconButton(onClick = { menu = true }) {
                 Icon(Icons.Default.MoreVert, contentDescription = "Opsi folder", tint = MaterialTheme.colorScheme.onSurfaceVariant)
             }
@@ -811,23 +895,37 @@ private fun FolderRow(name: String, count: Int, onOpen: () -> Unit, onRename: ()
             shape = RoundedCornerShape(16.dp), containerColor = MaterialTheme.colorScheme.surface,
         ) {
             DropdownMenuItem(text = { Text("Ganti nama") }, onClick = { menu = false; onRename() })
+            DropdownMenuItem(text = { Text(if (locked) "Buka kunci folder" else "Kunci folder") }, onClick = { menu = false; onLock() })
         }
     }
 }
 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
-private fun FolderTile(name: String, count: Int, onOpen: () -> Unit, onRename: () -> Unit) {
+private fun FolderTile(name: String, count: Int, locked: Boolean, onOpen: () -> Unit, onRename: () -> Unit, onLock: () -> Unit) {
     val primary = MaterialTheme.colorScheme.primary
-    Column(
-        Modifier.clip(RoundedCornerShape(14.dp)).combinedClickable(onLongClick = onRename, onClick = onOpen).padding(4.dp),
-    ) {
-        Box(
-            Modifier.fillMaxWidth().aspectRatio(1f).clip(RoundedCornerShape(12.dp)).background(primary.copy(alpha = 0.12f)),
-            contentAlignment = Alignment.Center,
-        ) { FolderGlyph(primary, Modifier.size(44.dp)) }
-        Text(name, Modifier.padding(top = 6.dp, start = 2.dp, end = 2.dp), style = MaterialTheme.typography.bodySmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
-        Text("$count file", Modifier.padding(start = 2.dp), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+    var menu by remember { mutableStateOf(false) }
+    Box {
+        Column(
+            Modifier.clip(RoundedCornerShape(14.dp)).combinedClickable(onLongClick = { menu = true }, onClick = onOpen).padding(4.dp),
+        ) {
+            Box(
+                Modifier.fillMaxWidth().aspectRatio(1f).clip(RoundedCornerShape(12.dp)).background(primary.copy(alpha = 0.12f)),
+                contentAlignment = Alignment.Center,
+            ) {
+                FolderGlyph(primary, Modifier.size(44.dp))
+                if (locked) Icon(Icons.Default.Lock, null, tint = primary, modifier = Modifier.align(Alignment.TopEnd).padding(8.dp).size(18.dp))
+            }
+            Text(name, Modifier.padding(top = 6.dp, start = 2.dp, end = 2.dp), style = MaterialTheme.typography.bodySmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text(if (count < 0) "Terkunci" else "$count file", Modifier.padding(start = 2.dp), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+        DropdownMenu(
+            expanded = menu, onDismissRequest = { menu = false },
+            shape = RoundedCornerShape(16.dp), containerColor = MaterialTheme.colorScheme.surface,
+        ) {
+            DropdownMenuItem(text = { Text("Ganti nama") }, onClick = { menu = false; onRename() })
+            DropdownMenuItem(text = { Text(if (locked) "Buka kunci folder" else "Kunci folder") }, onClick = { menu = false; onLock() })
+        }
     }
 }
 

@@ -24,6 +24,7 @@ object Transfers {
     sealed class Job {
         class Up(val uris: List<Uri>, val folder: String) : Job()
         class Down(val entry: Entry, val to: Uri) : Job()
+        class Text(val name: String, val data: ByteArray, val folder: String) : Job()
     }
 
     val queue = ConcurrentLinkedQueue<Job>()
@@ -34,9 +35,9 @@ object Transfers {
 
     fun enqueue(ctx: Context, job: Job) {
         queue.add(job)
-        val uris = when (job) { is Job.Up -> job.uris; is Job.Down -> listOf(job.to) }
+        val uris = when (job) { is Job.Up -> job.uris; is Job.Down -> listOf(job.to); is Job.Text -> emptyList() }
         val i = Intent(ctx, TransferService::class.java)
-        i.clipData = ClipData.newRawUri("transfer", uris.first()).apply { uris.drop(1).forEach { addItem(ClipData.Item(it)) } }
+        if (uris.isNotEmpty()) i.clipData = ClipData.newRawUri("transfer", uris.first()).apply { uris.drop(1).forEach { addItem(ClipData.Item(it)) } }
         i.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or if (job is Job.Down) Intent.FLAG_GRANT_WRITE_URI_PERMISSION else 0)
         if (status.value == null) status.value = "Menyiapkan…"
         ContextCompat.startForegroundService(ctx, i)
@@ -97,6 +98,11 @@ class TransferService : Service() {
                     is Transfers.Job.Down -> {
                         drive.download(job.entry, job.to) { report(it) }
                         ok++
+                    }
+                    is Transfers.Job.Text -> {
+                        drive.uploadBytes(job.name, job.data, job.folder)
+                        ok++
+                        Transfers.tick.value++
                     }
                 }
             } catch (e: TransferCancelled) {

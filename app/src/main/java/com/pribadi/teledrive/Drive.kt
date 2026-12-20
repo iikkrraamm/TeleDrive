@@ -16,12 +16,13 @@ import org.json.JSONObject
 import java.io.File
 import java.io.IOException
 import java.io.InputStream
+import java.security.MessageDigest
 import java.util.concurrent.TimeUnit
 
 // Bot API hanya bisa mengunduh maks. 20 MB, jadi file dipecah per 19 MB
 internal const val CHUNK = 19 * 1024 * 1024
 
-data class Part(val fileId: String, val msgId: Long)
+data class Part(val fileId: String, val msgId: Long, val mirrorId: String? = null, val mirrorMsg: Long = 0)
 data class BotInfo(val id: Long, val username: String, val name: String)
 data class ChatInfo(val id: Long, val title: String, val type: String, val username: String?)
 data class Entry(val name: String, val folder: String, val size: Long, val parts: List<Part>, val uid: String? = null, val created: Long = 0L, val thumb: Part? = null)
@@ -38,6 +39,7 @@ class Drive(private val ctx: Context) {
         .readTimeout(120, TimeUnit.SECONDS).writeTimeout(120, TimeUnit.SECONDS).build()
     private val token get() = prefs.getString("token", "")!!
     private val chat get() = prefs.getString("chat", "")!!
+    private val chat2 get() = prefs.getString("chat2", "") ?: ""
 
     private fun call(method: String, body: RequestBody): JSONObject {
         repeat(5) {
@@ -51,12 +53,16 @@ class Drive(private val ctx: Context) {
         error("Telegram sedang membatasi, coba lagi nanti")
     }
 
-    private fun form(vararg p: Pair<String, String>) =
-        FormBody.Builder().apply { add("chat_id", chat); p.forEach { add(it.first, it.second) } }.build()
+    private fun formTo(c: String, vararg p: Pair<String, String>) =
+        FormBody.Builder().apply { add("chat_id", c); p.forEach { add(it.first, it.second) } }.build()
 
-    private fun send(name: String, bytes: ByteArray): Part {
+    private fun form(vararg p: Pair<String, String>) = formTo(chat, *p)
+
+    private fun send(name: String, bytes: ByteArray) = sendTo(chat, name, bytes)
+
+    private fun sendTo(c: String, name: String, bytes: ByteArray): Part {
         val body = MultipartBody.Builder().setType(MultipartBody.FORM)
-            .addFormDataPart("chat_id", chat)
+            .addFormDataPart("chat_id", c)
             .addFormDataPart("disable_content_type_detection", "true")
             .addFormDataPart("document", name, bytes.toRequestBody("application/octet-stream".toMediaType()))
             .build()
@@ -74,11 +80,16 @@ class Drive(private val ctx: Context) {
         }
     }
 
+    private fun fetchP(p: Part): ByteArray = try { fetch(p.fileId) } catch (x: Exception) { fetch(p.mirrorId ?: throw x) }
+
     private fun hex(b: ByteArray) = b.joinToString("") { "%02x".format(it) }
     private fun unhex(s: String) = s.chunked(2).map { it.toInt(16).toByte() }.toByteArray()
     private val key get() = unhex(prefs.getString("key", null) ?: error("Kata sandi belum diatur"))
     val unlocked get() = prefs.contains("key")
     private val magic = "TDE1".toByteArray()
+
+    private fun partFrom(o: JSONObject) = Part(o.getString("id"), o.getLong("msg"), o.optString("mid").ifEmpty { null }, o.optLong("mmsg"))
+    private fun partJson(p: Part) = JSONObject().put("id", p.fileId).put("msg", p.msgId).putOpt("mid", p.mirrorId).put("mmsg", p.mirrorMsg)
 
     fun list(): List<Entry> {
         if (!index.exists()) return emptyList()
@@ -86,10 +97,8 @@ class Drive(private val ctx: Context) {
         return List(a.length()) { i ->
             val o = a.getJSONObject(i)
             val p = o.getJSONArray("parts")
-            Entry(o.getString("name"), o.getString("folder"), o.getLong("size"), List(p.length()) {
-                Part(p.getJSONObject(it).getString("id"), p.getJSONObject(it).getLong("msg"))
-            }, o.optString("uid").ifEmpty { null }, o.optLong("ts"),
-                o.optJSONObject("th")?.let { Part(it.getString("id"), it.getLong("msg")) })
+            Entry(o.getString("name"), o.getString("folder"), o.getLong("size"), List(p.length()) { partFrom(p.getJSONObject(it)) },
+                o.optString("uid").ifEmpty { null }, o.optLong("ts"), o.optJSONObject("th")?.let { partFrom(it) })
         }
     }
 
@@ -97,59 +106,79 @@ class Drive(private val ctx: Context) {
         val a = JSONArray()
         files.forEach { e ->
             val p = JSONArray()
-            e.parts.forEach { p.put(JSONObject().put("id", it.fileId).put("msg", it.msgId)) }
-            a.put(JSONObject().put("name", e.name).put("folder", e.folder).put("size", e.size).put("parts", p).putOpt("uid", e.uid).put("ts", e.created)
-                .putOpt("th", e.thumb?.let { JSONObject().put("id", it.fileId).put("msg", it.msgId) }))
+            e.parts.forEach { p.put(partJson(it)) }
+            a.put(JSONObject().put("name", e.name).put("folder", e.folder).put("size", e.size).put("parts", p)
+                .putOpt("uid", e.uid).put("ts", e.created).putOpt("th", e.thumb?.let { partJson(it) }))
         }
         index.writeText(a.toString())
         backup()
     }
 
-    // Cadangan daftar file disematkan di channel, agar bisa dipulihkan di HP baru
+    // Cadangan daftar file disematkan di channel (dan channel kedua bila ada)
     private fun backup() {
-        val old = prefs.getLong("backup", 0)
-        val salt = unhex(prefs.getString("salt", "")!!)
-        val new = send("index.tde", magic + salt + Crypto.seal(key, index.readBytes(), "index"))
-        call("pinChatMessage", form("message_id" to "${new.msgId}", "disable_notification" to "true"))
-        prefs.edit().putLong("backup", new.msgId).apply()
-        if (old != 0L) runCatching { call("deleteMessage", form("message_id" to "$old")) }
+        val bytes = magic + unhex(prefs.getString("salt", "")!!) + Crypto.seal(key, index.readBytes(), "index")
+        for (c in listOfNotNull(chat, chat2.ifEmpty { null })) {
+            val k = if (c == chat) "backup" else "backup2"
+            val step = {
+                val old = prefs.getLong(k, 0)
+                val msg = sendTo(c, "index.tde", bytes)
+                call("pinChatMessage", formTo(c, "message_id" to "${msg.msgId}", "disable_notification" to "true"))
+                prefs.edit().putLong(k, msg.msgId).apply()
+                if (old != 0L) runCatching { call("deleteMessage", formTo(c, "message_id" to "$old")) }
+            }
+            if (c == chat) step() else runCatching { step() }
+        }
     }
 
-    // Pulihkan cadangan (jika ada) dan siapkan kunci dari kata sandi
+    private fun pinnedMsg(c: String): JSONObject? = runCatching {
+        call("getChat", formTo(c)).getJSONObject("result").optJSONObject("pinned_message")
+    }.getOrNull()
+
+    // Pulihkan cadangan dari channel utama, atau channel kedua bila tidak ada, lalu siapkan kunci
     fun unlock(password: String) {
-        val pin = call("getChat", form()).getJSONObject("result").optJSONObject("pinned_message")
-        val doc = pin?.optJSONObject("document")
-        val name = doc?.optString("file_name")
-        val data = if (name == "index.tde" || name == "index.json") fetch(doc!!.getString("file_id")) else null
-        val encrypted = name == "index.tde" && data != null
-        val salt = if (encrypted) data!!.copyOfRange(4, 20) else Crypto.random(16)
+        var source: String? = null
+        var pinId = 0L
+        var data: ByteArray? = null
+        var tde = false
+        for (c in listOfNotNull(chat, chat2.ifEmpty { null })) {
+            val pin = pinnedMsg(c) ?: continue
+            val doc = pin.optJSONObject("document") ?: continue
+            val name = doc.optString("file_name")
+            if (name != "index.tde" && name != "index.json") continue
+            source = c; pinId = pin.getLong("message_id"); tde = name == "index.tde"
+            data = fetch(doc.getString("file_id"))
+            break
+        }
+        val salt = if (tde) data!!.copyOfRange(4, 20) else Crypto.random(16)
         val k = Crypto.derive(password, salt)
-        if (encrypted) {
+        if (tde) {
+            val d = data!!
             val plain = try {
-                Crypto.open(k, data!!.inputStream(20, data.size - 20), "index").readBytes()
-            } catch (e: java.io.IOException) {
+                Crypto.open(k, d.inputStream(20, d.size - 20), "index").readBytes()
+            } catch (e: IOException) {
                 error("Kata sandi salah atau cadangan rusak")
             } catch (e: java.security.GeneralSecurityException) {
                 error("Kata sandi salah atau cadangan rusak")
             }
             index.writeBytes(plain)
         } else if (data != null) index.writeBytes(data)
-        pin?.let { if (data != null) prefs.edit().putLong("backup", it.getLong("message_id")).apply() }
+        if (source != null) prefs.edit().putLong(if (source == chat) "backup" else "backup2", pinId).apply()
         prefs.edit().putString("salt", hex(salt)).putString("key", hex(k)).apply()
-        if (!encrypted && index.exists()) backup()
+        if (!tde && index.exists()) backup()
     }
 
     private fun partBytes(e: Entry, i: Int): ByteArray {
-        val raw = fetch(e.parts[i].fileId)
+        val raw = fetchP(e.parts[i])
         return if (e.uid == null) raw else Crypto.open(key, raw.inputStream(), "${e.uid}:$i").readBytes()
     }
 
     // Baca bagian ke-i mulai byte tertentu (posisi file asli)
     fun openAt(e: Entry, i: Int, offset: Long): InputStream {
-        val id = e.parts[i].fileId
-        if (e.uid == null) return openPart(id, offset)
+        val p = e.parts[i]
+        fun src(off: Long): InputStream = try { openPart(p.fileId, off) } catch (x: Exception) { openPart(p.mirrorId ?: throw x, off) }
+        if (e.uid == null) return src(offset)
         val seg = (offset / Crypto.SEG).toInt()
-        val s = Crypto.open(key, openPart(id, seg.toLong() * Crypto.SEALED), "${e.uid}:$i", seg)
+        val s = Crypto.open(key, src(seg.toLong() * Crypto.SEALED), "${e.uid}:$i", seg)
         var left = offset % Crypto.SEG
         val tmp = ByteArray(8192)
         while (left > 0) { val n = s.read(tmp, 0, minOf(left, 8192L).toInt()); if (n < 0) break; left -= n }
@@ -216,15 +245,15 @@ class Drive(private val ctx: Context) {
                     progress("Mengunggah $name, bagian ${parts.size + 1}")
                     val sealed = Crypto.seal(key, buf.copyOf(n), "$uid:${parts.size}")
                     val num = parts.size + 1
-                    parts += retry { send("$uid.$num", sealed) }
+                    parts += mirror(retry { send("$uid.$num", sealed) })
                     size += n
                 }
             }
             check(parts.isNotEmpty()) { "File kosong" }
-            thumb = th?.let { t -> runCatching { retry { send("$uid.t", Crypto.seal(key, t, "$uid:t")) } }.getOrNull() }
+            thumb = th?.let { t -> runCatching { mirror(retry { send("$uid.t", Crypto.seal(key, t, "$uid:t")) }) }.getOrNull() }
         } catch (e: Throwable) {
             // batal atau gagal: bersihkan bagian yang sudah terkirim
-            (parts + listOfNotNull(thumb)).forEach { runCatching { call("deleteMessage", form("message_id" to "${it.msgId}")) } }
+            (parts + listOfNotNull(thumb)).forEach { runCatching { deleteMsg(it) } }
             throw e
         }
         synchronized(this) { save(list() + Entry(name, folder, size, parts.toList(), uid, System.currentTimeMillis(), thumb)) }
@@ -243,7 +272,7 @@ class Drive(private val ctx: Context) {
         try {
             if (f.exists()) return f
             thumbs.mkdirs()
-            f.writeBytes(Crypto.open(key, fetch(t.fileId).inputStream(), "${e.uid}:t").readBytes())
+            f.writeBytes(Crypto.open(key, fetchP(t).inputStream(), "${e.uid}:t").readBytes())
             return f
         } finally { thumbGate.release() }
     }
@@ -261,6 +290,80 @@ class Drive(private val ctx: Context) {
         val src = preview(e, progress)
         val dir = File(ctx.cacheDir, "share").apply { deleteRecursively(); mkdirs() }
         return File(dir, e.name).also { src.copyTo(it, overwrite = true) }
+    }
+
+    fun uploadBytes(name: String, data: ByteArray, folder: String) {
+        check(data.isNotEmpty()) { "Catatan kosong" }
+        val uid = hex(Crypto.random(16))
+        val parts = mutableListOf<Part>()
+        try {
+            var off = 0
+            while (off < data.size) {
+                val n = minOf(CHUNK, data.size - off)
+                val sealed = Crypto.seal(key, data.copyOfRange(off, off + n), "$uid:${parts.size}")
+                val num = parts.size + 1
+                parts += mirror(retry { send("$uid.$num", sealed) })
+                off += n
+            }
+        } catch (e: Throwable) {
+            parts.forEach { deleteMsg(it) }
+            throw e
+        }
+        synchronized(this) { save(list() + Entry(name, folder, data.size.toLong(), parts.toList(), uid, System.currentTimeMillis())) }
+    }
+
+    // ---- Channel kedua (salinan) ----
+    fun mirrorChat(): String = chat2
+    fun setMirrorChat(c: String) { prefs.edit().putString("chat2", c).apply() }
+
+    // Salin bagian ke channel kedua tanpa unggah ulang: cukup kirim file_id yang sudah ada
+    private fun mirror(p: Part): Part {
+        if (chat2.isEmpty()) return p
+        val msg = retry { call("sendDocument", formTo(chat2, "document" to p.fileId)).getJSONObject("result") }
+        return p.copy(mirrorId = msg.getJSONObject("document").getString("file_id"), mirrorMsg = msg.getLong("message_id"))
+    }
+
+    private fun deleteMsg(p: Part) {
+        runCatching { call("deleteMessage", formTo(chat, "message_id" to "${p.msgId}")) }
+        if (p.mirrorMsg != 0L && chat2.isNotEmpty()) runCatching { call("deleteMessage", formTo(chat2, "message_id" to "${p.mirrorMsg}")) }
+    }
+
+    // ---- Folder terkunci: PIN disimpan sebagai hash PBKDF2 di perangkat ini ----
+    private fun lockMap(): JSONObject = JSONObject(prefs.getString("locks", "{}")!!)
+    private fun saveLocks(l: JSONObject) { prefs.edit().putString("locks", l.toString()).apply() }
+    fun lockedPaths(): Set<String> = lockMap().keys().asSequence().toSet()
+
+    // Folder terkunci yang berada di jalur path (termasuk path itu sendiri)
+    fun lockOnPath(folder: String): List<String> {
+        val l = lockMap()
+        val out = mutableListOf<String>()
+        var cur = folder
+        while (cur.isNotEmpty()) { if (l.has(cur)) out += cur; cur = cur.substringBeforeLast('/', "") }
+        return out
+    }
+
+    fun setLock(path: String, pin: String) {
+        val salt = Crypto.random(16)
+        saveLocks(lockMap().put(path, hex(salt) + ":" + hex(Crypto.derive(pin, salt))))
+    }
+
+    fun checkLock(path: String, pin: String): Boolean {
+        val v = lockMap().optString(path)
+        if (v.isEmpty()) return true
+        val (s, h) = v.split(":")
+        return MessageDigest.isEqual(Crypto.derive(pin, unhex(s)), unhex(h))
+    }
+
+    fun removeLock(path: String) { val l = lockMap(); l.remove(path); saveLocks(l) }
+
+    private fun moveLocks(from: String, to: String) {
+        val l = lockMap()
+        val out = JSONObject()
+        l.keys().forEach { k ->
+            val nk = when { k == from -> to; k.startsWith("$from/") -> to + k.removePrefix(from); else -> k }
+            out.put(nk, l.getString(k))
+        }
+        saveLocks(out)
     }
 
     fun download(e: Entry, to: Uri, progress: (String) -> Unit) {
@@ -395,7 +498,7 @@ class Drive(private val ctx: Context) {
     @Synchronized
     fun delete(items: List<Entry>) {
         save(list() - items.toSet())
-        items.flatMap { it.parts + listOfNotNull(it.thumb) }.forEach { runCatching { call("deleteMessage", form("message_id" to "${it.msgId}")) } }
+        items.flatMap { it.parts + listOfNotNull(it.thumb) }.forEach { runCatching { deleteMsg(it) } }
     }
 
     @Synchronized
@@ -405,6 +508,8 @@ class Drive(private val ctx: Context) {
 
     @Synchronized
     fun renameFolder(path: String, newName: String) {
+        val np = path.substringBeforeLast('/', "").let { if (it.isEmpty()) newName else "$it/$newName" }
+        moveLocks(path, np)
         val parent = path.substringBeforeLast('/', "")
         val target = if (parent.isEmpty()) newName else "$parent/$newName"
         save(list().map {
@@ -419,6 +524,6 @@ class Drive(private val ctx: Context) {
     @Synchronized
     fun delete(e: Entry) {
         save(list() - e)
-        (e.parts + listOfNotNull(e.thumb)).forEach { runCatching { call("deleteMessage", form("message_id" to "${it.msgId}")) } }
+        (e.parts + listOfNotNull(e.thumb)).forEach { runCatching { deleteMsg(it) } }
     }
 }

@@ -81,6 +81,19 @@ fun SettingsPage(drive: Drive, mode: String, onMode: (String) -> Unit, onBack: (
             val all = stats.values.flatten()
             Field("Total", "${all.size} file · ${formatSize(all.sumOf { it.size })}")
         }
+        var mirror by remember { mutableStateOf(drive.mirrorChat()) }
+        var askMirror by remember { mutableStateOf(false) }
+        Section("Channel kedua (salinan)") {
+            Field("Channel kedua", if (mirror.isEmpty()) "Belum diatur" else mirror)
+            Text(
+                "Setiap file baru disalin ke channel ini juga, jadi tetap bisa dibuka kalau channel utama bermasalah. " +
+                    "Bot harus admin di channel kedua. File yang sudah ada tidak disalin otomatis.",
+                style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            Button(onClick = { askMirror = true }, Modifier.fillMaxWidth()) { Text(if (mirror.isEmpty()) "Atur channel kedua" else "Ganti channel kedua") }
+            if (mirror.isNotEmpty()) OutlinedButton(onClick = { drive.setMirrorChat(""); mirror = "" }, Modifier.fillMaxWidth()) { Text("Matikan salinan") }
+        }
+        if (askMirror) MirrorDialog(drive, { askMirror = false }) { mirror = it; askMirror = false }
         Section("Bot Telegram") {
             Field("Token bot", masked)
             Field("ID channel", drive.prefs.getString("chat", "") ?: "-")
