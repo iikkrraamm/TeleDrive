@@ -712,42 +712,43 @@ private fun Explorer(
         Spacer(Modifier.height(12.dp))
         SearchPill(query, onQuery)
         var sortMenu by remember { mutableStateOf(false) }
-        Row(Modifier.padding(horizontal = 20.dp, vertical = 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            AssistChip(
-                onClick = onNewFolder,
-                label = { Text("Folder baru") },
-                leadingIcon = { Icon(Icons.Default.Add, contentDescription = null, Modifier.size(18.dp)) },
-                shape = RoundedCornerShape(12.dp),
-            )
-            AssistChip(
-                onClick = onNote,
-                label = { Text("Catatan") },
-                leadingIcon = { Icon(Icons.Default.Edit, contentDescription = null, Modifier.size(18.dp)) },
-                shape = RoundedCornerShape(12.dp),
-            )
+        var newMenu by remember { mutableStateOf(false) }
+        val sortName = listOf("name" to "Nama", "date" to "Tanggal", "size" to "Ukuran").first { it.first == sortKey }.second
+        Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
             Box {
-                AssistChip(
-                    onClick = { sortMenu = true },
-                    label = { Text(listOf("name" to "Nama", "date" to "Tanggal", "size" to "Ukuran").first { it.first == sortKey }.second + if (sortAsc) " ↑" else " ↓") },
-                    shape = RoundedCornerShape(12.dp),
-                )
+                FilledTonalButton(
+                    onClick = { newMenu = true }, shape = RoundedCornerShape(14.dp),
+                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp),
+                ) {
+                    Icon(Icons.Default.Add, null, Modifier.size(18.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text("Baru")
+                }
+                DropdownMenu(
+                    expanded = newMenu, onDismissRequest = { newMenu = false },
+                    shape = RoundedCornerShape(16.dp), containerColor = scheme.surface,
+                ) {
+                    DropdownMenuItem(text = { Text("Folder") }, onClick = { newMenu = false; onNewFolder() })
+                    DropdownMenuItem(text = { Text("Catatan teks") }, onClick = { newMenu = false; onNote() })
+                }
+            }
+            Spacer(Modifier.weight(1f))
+            if (a.hasSecond) TextButton(onClick = a.onToggleStore) { Text(if (a.activeStore == 1) "Drive 2" else "Drive 1") }
+            Box {
+                TextButton(onClick = { sortMenu = true }) { Text(sortName + if (sortAsc) " ↑" else " ↓") }
                 DropdownMenu(
                     expanded = sortMenu, onDismissRequest = { sortMenu = false },
                     shape = RoundedCornerShape(16.dp), containerColor = scheme.surface,
                 ) {
                     listOf("name" to "Nama", "date" to "Tanggal", "size" to "Ukuran").forEach { (k, label) ->
                         DropdownMenuItem(
-                            text = { Text(label + if (k == sortKey) (if (sortAsc) "  ↑" else "  ↓") else "") },
+                            text = { Text(label, fontWeight = if (k == sortKey) FontWeight.SemiBold else null) },
                             onClick = { onSort(k, if (k == sortKey) !sortAsc else k == "name"); sortMenu = false },
                         )
                     }
                 }
             }
-            AssistChip(
-                onClick = { onView(if (view == "grid") "list" else "grid") },
-                label = { Text(if (view == "grid") "Daftar" else "Grid") },
-                shape = RoundedCornerShape(12.dp),
-            )
+            TextButton(onClick = { onView(if (view == "grid") "list" else "grid") }) { Text(if (view == "grid") "Daftar" else "Grid") }
         }
         AnimatedVisibility(
             progress != null,
@@ -851,33 +852,59 @@ fun sortFiles(list: List<Entry>, key: String, asc: Boolean): List<Entry> {
 private fun fileKey(e: Entry) = "f:${e.folder}/${e.name}/${e.id}"
 
 @Composable
+private fun VaultBanner(onHide: () -> Unit) {
+    Surface(
+        color = MaterialTheme.colorScheme.primaryContainer, shape = RoundedCornerShape(16.dp),
+        modifier = Modifier.fillMaxWidth().padding(vertical = 6.dp),
+    ) {
+        Row(Modifier.padding(start = 16.dp, end = 4.dp, top = 2.dp, bottom = 2.dp), verticalAlignment = Alignment.CenterVertically) {
+            Icon(Icons.Default.Lock, null, tint = MaterialTheme.colorScheme.onPrimaryContainer, modifier = Modifier.size(18.dp))
+            Spacer(Modifier.width(10.dp))
+            Text("Folder rahasia terbuka", Modifier.weight(1f), style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onPrimaryContainer)
+            TextButton(onClick = onHide) { Text("Sembunyikan") }
+        }
+    }
+}
+
+@Composable
 private fun FileList(files: List<Entry>, folder: String, query: String, view: String, sortKey: String, sortAsc: Boolean, a: FileActions) {
     val searching = query.isNotBlank()
     val prefix = if (folder.isEmpty()) "" else "$folder/"
+    // folder terkunci disembunyikan sampai folder rahasia dibuka
     val subs = if (searching) emptyList() else files.map { it.folder }
         .filter { it != folder && it.startsWith(prefix) }
         .map { it.removePrefix(prefix).substringBefore('/') }.distinct().sorted()
+        .filter { a.vaultOpen || (prefix + it) !in a.locked }
     val pool = if (searching) files.filter { a.visible(it.folder) && it.name.contains(query, ignoreCase = true) }
         else files.filter { it.folder == folder }
     val shown = sortFiles(pool, sortKey, sortAsc)
+    val rootView = folder.isEmpty() && !searching
+    val canPull = rootView && a.hasLocks && !a.vaultOpen
+    val showBanner = rootView && a.vaultOpen
+    val header = if (showBanner) 1 else 0
+    val sel = LocalSelection.current
 
-    if (subs.isEmpty() && shown.isEmpty()) {
-        EmptyState(
-            title = if (searching) "Tidak ada hasil" else "Folder ini masih kosong",
-            hint = if (searching) "Tidak ada file bernama “$query”." else "Ketuk Unggah untuk menambahkan file ke sini.",
-        )
+    if (subs.isEmpty() && shown.isEmpty() && !showBanner) {
+        Box(Modifier.fillMaxSize().pullToSecret(canPull, { true }, a.onPullSecret)) {
+            EmptyState(
+                title = if (searching) "Tidak ada hasil" else "Folder ini masih kosong",
+                hint = if (searching) "Tidak ada file bernama “$query”." else "Ketuk Baru untuk menambahkan folder atau catatan.",
+            )
+        }
         return
     }
-    val sel = LocalSelection.current
     fun countOf(path: String) = if (path in a.locked) -1 else files.count { it.folder == path || it.folder.startsWith("$path/") }
     if (view == "grid") {
         val grid = rememberLazyGridState()
         LazyVerticalGrid(
-            columns = GridCells.Adaptive(104.dp), state = grid,
-            modifier = Modifier.fillMaxSize().twoFingerSelect(grid.adapter(), shown, subs.size, sel),
+            columns = GridCells.Adaptive(112.dp), state = grid,
+            modifier = Modifier.fillMaxSize()
+                .twoFingerSelect(grid.adapter(), shown, subs.size + header, sel)
+                .pullToSecret(canPull, { grid.firstVisibleItemIndex == 0 && grid.firstVisibleItemScrollOffset == 0 }, a.onPullSecret),
             contentPadding = PaddingValues(start = 12.dp, end = 12.dp, top = 4.dp, bottom = 104.dp),
-            horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp),
+            horizontalArrangement = Arrangement.spacedBy(12.dp), verticalArrangement = Arrangement.spacedBy(16.dp),
         ) {
+            if (showBanner) item(span = { GridItemSpan(maxLineSpan) }) { VaultBanner(a.onHideVault) }
             items(subs, key = { "d:$it" }) { s ->
                 val path = prefix + s
                 FolderTile(s, countOf(path), path in a.locked, { a.onFolder(path) }, { a.onRenameFolder(path) }, { a.onLockToggle(path) })
@@ -887,9 +914,13 @@ private fun FileList(files: List<Entry>, folder: String, query: String, view: St
     } else {
         val list = rememberLazyListState()
         LazyColumn(
-            state = list, modifier = Modifier.fillMaxSize().twoFingerSelect(list.adapter(), shown, subs.size, sel),
+            state = list,
+            modifier = Modifier.fillMaxSize()
+                .twoFingerSelect(list.adapter(), shown, subs.size + header, sel)
+                .pullToSecret(canPull, { list.firstVisibleItemIndex == 0 && list.firstVisibleItemScrollOffset == 0 }, a.onPullSecret),
             contentPadding = PaddingValues(start = 8.dp, end = 8.dp, top = 4.dp, bottom = 104.dp),
         ) {
+            if (showBanner) item { VaultBanner(a.onHideVault) }
             items(subs, key = { "d:$it" }) { s ->
                 val path = prefix + s
                 FolderRow(s, countOf(path), path in a.locked, { a.onFolder(path) }, { a.onRenameFolder(path) }, { a.onLockToggle(path) })
@@ -929,24 +960,28 @@ private fun FolderRow(name: String, count: Int, locked: Boolean, onOpen: () -> U
     }
 }
 
-@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun FolderTile(name: String, count: Int, locked: Boolean, onOpen: () -> Unit, onRename: () -> Unit, onLock: () -> Unit) {
     val primary = MaterialTheme.colorScheme.primary
     var menu by remember { mutableStateOf(false) }
     Box {
-        Column(
-            Modifier.clip(RoundedCornerShape(14.dp)).combinedClickable(onLongClick = { menu = true }, onClick = onOpen).padding(4.dp),
-        ) {
+        Column(Modifier.clip(RoundedCornerShape(14.dp)).clickable(onClick = onOpen)) {
             Box(
-                Modifier.fillMaxWidth().aspectRatio(1f).clip(RoundedCornerShape(12.dp)).background(primary.copy(alpha = 0.12f)),
+                Modifier.fillMaxWidth().aspectRatio(1f).clip(RoundedCornerShape(14.dp)).background(primary.copy(alpha = 0.10f)),
                 contentAlignment = Alignment.Center,
             ) {
-                FolderGlyph(primary, Modifier.size(44.dp))
-                if (locked) Icon(Icons.Default.Lock, null, tint = primary, modifier = Modifier.align(Alignment.TopEnd).padding(8.dp).size(18.dp))
+                FolderGlyph(primary, Modifier.size(48.dp))
+                if (locked) Icon(Icons.Default.Lock, null, tint = primary, modifier = Modifier.align(Alignment.TopEnd).padding(8.dp).size(16.dp))
             }
-            Text(name, Modifier.padding(top = 6.dp, start = 2.dp, end = 2.dp), style = MaterialTheme.typography.bodySmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
-            Text(if (count < 0) "Terkunci" else "$count file", Modifier.padding(start = 2.dp), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f).padding(start = 4.dp)) {
+                    Text(name, style = MaterialTheme.typography.bodyMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Text(if (count < 0) "Terkunci" else "$count file", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+                IconButton(onClick = { menu = true }, modifier = Modifier.size(28.dp)) {
+                    Icon(Icons.Default.MoreVert, "Opsi folder", tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(18.dp))
+                }
+            }
         }
         DropdownMenu(
             expanded = menu, onDismissRequest = { menu = false },
@@ -966,37 +1001,35 @@ private fun FileTile(e: Entry, a: FileActions) {
     val kind = kindOf(e.name)
     val ext = e.name.substringAfterLast('.', "").take(4).uppercase()
     val tint = tintFor(ext)
-    var menu by remember { mutableStateOf(false) }
     val primary = MaterialTheme.colorScheme.primary
+    var menu by remember { mutableStateOf(false) }
     Box {
         Column(
             Modifier.clip(RoundedCornerShape(14.dp)).combinedClickable(
                 onLongClick = { sel.toggle(e.id) },
                 onClick = { if (sel.active) sel.toggle(e.id) else if (kind == Kind.OTHER) menu = true else a.onOpen(e) },
-            ).padding(4.dp),
+            ),
         ) {
             Box(
-                Modifier.fillMaxWidth().aspectRatio(1f).clip(RoundedCornerShape(12.dp)).background(tint.copy(alpha = 0.14f))
+                Modifier.fillMaxWidth().aspectRatio(1f).clip(RoundedCornerShape(14.dp)).background(tint.copy(alpha = 0.12f))
                     .onGloballyPositioned { tileBounds[e.id] = it.boundsInRoot() },
                 contentAlignment = Alignment.Center,
             ) {
-                Thumb(e, Modifier.fillMaxSize()) { Text(ext.ifEmpty { "FILE" }, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = tint) }
-                if (kind == Kind.VIDEO) Box(
-                    Modifier.align(Alignment.BottomStart).padding(6.dp).clip(CircleShape).background(Color(0x99000000))
-                        .padding(horizontal = 7.dp, vertical = 2.dp),
-                ) { Text("▶", color = Color.White, fontSize = 11.sp) }
+                Thumb(e, Modifier.fillMaxSize()) {
+                    Text(ext.ifEmpty { "FILE" }, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = tint)
+                }
                 if (checked) Box(Modifier.fillMaxSize().background(primary.copy(alpha = 0.35f)))
-                Box(
-                    Modifier.align(Alignment.TopEnd).padding(6.dp).size(26.dp).clip(CircleShape)
-                        .background(if (checked) primary else Color(0x66000000))
-                        .clickable { if (sel.active) sel.toggle(e.id) else menu = true },
-                    contentAlignment = Alignment.Center,
-                ) {
-                    if (checked) Icon(Icons.Default.Check, null, tint = Color.White, modifier = Modifier.size(16.dp))
-                    else Icon(Icons.Default.MoreVert, null, tint = Color.White, modifier = Modifier.size(16.dp))
+                if (checked) Icon(
+                    Icons.Default.Check, null, tint = Color.White,
+                    modifier = Modifier.align(Alignment.TopEnd).padding(6.dp).size(22.dp).background(primary, CircleShape).padding(3.dp),
+                )
+            }
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(e.name, Modifier.weight(1f).padding(start = 4.dp), style = MaterialTheme.typography.bodyMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                IconButton(onClick = { menu = true }, modifier = Modifier.size(28.dp)) {
+                    Icon(Icons.Default.MoreVert, "Opsi", tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(18.dp))
                 }
             }
-            Text(e.name, Modifier.padding(top = 6.dp, start = 2.dp, end = 2.dp), style = MaterialTheme.typography.bodySmall, maxLines = 2, overflow = TextOverflow.Ellipsis)
         }
         FileMenu(menu, { menu = false }, e, a)
     }
