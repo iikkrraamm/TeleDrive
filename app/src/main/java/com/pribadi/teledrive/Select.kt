@@ -18,13 +18,15 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.composed
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.input.pointer.positionChange
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 
-val Entry.id get() = parts.first().msgId
+val Entry.id get() = parts.first().msgId + store * 10_000_000_000_000L
 
 class Selection {
     var ids by mutableStateOf(setOf<Long>())
@@ -168,6 +170,28 @@ fun FolderSheet(
                 }
             }
             Button(onClick = { onConfirm(at) }, Modifier.fillMaxWidth().padding(vertical = 12.dp).height(52.dp)) { Text(action) }
+        }
+    }
+}
+
+// Tarik ke bawah dari posisi paling atas untuk membuka folder rahasia; tidak mengambil sentuhan dari scroll
+fun Modifier.pullToSecret(enabled: Boolean, atTop: () -> Boolean, onPull: () -> Unit): Modifier = composed {
+    val threshold = with(LocalDensity.current) { 220.dp.toPx() }
+    val top by rememberUpdatedState(atTop)
+    val pull by rememberUpdatedState(onPull)
+    pointerInput(enabled) {
+        if (!enabled) return@pointerInput
+        awaitEachGesture {
+            awaitFirstDown(requireUnconsumed = false)
+            var total = 0f
+            var fired = false
+            while (true) {
+                val event = awaitPointerEvent()
+                if (event.changes.count { it.pressed } != 1) break
+                val c = event.changes.first { it.pressed }
+                total = if (top()) total + c.positionChange().y else 0f
+                if (!fired && total > threshold) { fired = true; pull() }
+            }
         }
     }
 }

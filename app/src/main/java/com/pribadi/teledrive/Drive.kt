@@ -25,7 +25,7 @@ internal const val CHUNK = 19 * 1024 * 1024
 data class Part(val fileId: String, val msgId: Long, val mirrorId: String? = null, val mirrorMsg: Long = 0)
 data class BotInfo(val id: Long, val username: String, val name: String)
 data class ChatInfo(val id: Long, val title: String, val type: String, val username: String?)
-data class Entry(val name: String, val folder: String, val size: Long, val parts: List<Part>, val uid: String? = null, val created: Long = 0L, val thumb: Part? = null)
+data class Entry(val name: String, val folder: String, val size: Long, val parts: List<Part>, val uid: String? = null, val created: Long = 0L, val thumb: Part? = null, val store: Int = 0)
 
 class Drive(private val ctx: Context) {
     companion object {
@@ -58,7 +58,13 @@ class Drive(private val ctx: Context) {
 
     private fun form(vararg p: Pair<String, String>) = formTo(chat, *p)
 
-    private fun send(name: String, bytes: ByteArray) = sendTo(chat, name, bytes)
+    private fun send(name: String, bytes: ByteArray, st: Int) = sendTo(chatOf(st), name, bytes)
+    private fun chatOf(st: Int) = if (st == 1 && chat2.isNotEmpty()) chat2 else chat
+
+    // Drive tujuan unggahan baru: 0 = Drive 1 (utama), 1 = Drive 2
+    var activeStore: Int
+        get() = if (prefs.getInt("store", 0) == 1 && chat2.isNotEmpty()) 1 else 0
+        set(v) { prefs.edit().putInt("store", v).apply() }
 
     private fun sendTo(c: String, name: String, bytes: ByteArray): Part {
         val body = MultipartBody.Builder().setType(MultipartBody.FORM)
@@ -98,7 +104,7 @@ class Drive(private val ctx: Context) {
             val o = a.getJSONObject(i)
             val p = o.getJSONArray("parts")
             Entry(o.getString("name"), o.getString("folder"), o.getLong("size"), List(p.length()) { partFrom(p.getJSONObject(it)) },
-                o.optString("uid").ifEmpty { null }, o.optLong("ts"), o.optJSONObject("th")?.let { partFrom(it) })
+                o.optString("uid").ifEmpty { null }, o.optLong("ts"), o.optJSONObject("th")?.let { partFrom(it) }, o.optInt("st", 0))
         }
     }
 
@@ -108,7 +114,7 @@ class Drive(private val ctx: Context) {
             val p = JSONArray()
             e.parts.forEach { p.put(partJson(it)) }
             a.put(JSONObject().put("name", e.name).put("folder", e.folder).put("size", e.size).put("parts", p)
-                .putOpt("uid", e.uid).put("ts", e.created).putOpt("th", e.thumb?.let { partJson(it) }))
+                .putOpt("uid", e.uid).put("ts", e.created).putOpt("th", e.thumb?.let { partJson(it) }).put("st", e.store))
         }
         index.writeText(a.toString())
         backup()
@@ -234,6 +240,7 @@ class Drive(private val ctx: Context) {
         var thumb: Part? = null
         var size = 0L
         val uid = hex(Crypto.random(16))
+        val st = activeStore
         val buf = ByteArray(CHUNK)
         try {
             progress("Menyiapkan $name")
@@ -245,18 +252,18 @@ class Drive(private val ctx: Context) {
                     progress("Mengunggah $name, bagian ${parts.size + 1}")
                     val sealed = Crypto.seal(key, buf.copyOf(n), "$uid:${parts.size}")
                     val num = parts.size + 1
-                    parts += mirror(retry { send("$uid.$num", sealed) })
+                    parts += retry { send("$uid.$num", sealed, st) }
                     size += n
                 }
             }
             check(parts.isNotEmpty()) { "File kosong" }
-            thumb = th?.let { t -> runCatching { mirror(retry { send("$uid.t", Crypto.seal(key, t, "$uid:t")) }) }.getOrNull() }
+            thumb = th?.let { t -> runCatching { retry { send("$uid.t", Crypto.seal(key, t, "$uid:t"), st) } }.getOrNull() }
         } catch (e: Throwable) {
             // batal atau gagal: bersihkan bagian yang sudah terkirim
-            (parts + listOfNotNull(thumb)).forEach { runCatching { deleteMsg(it) } }
+            (parts + listOfNotNull(thumb)).forEach { runCatching { deleteMsg(it, st) } }
             throw e
         }
-        synchronized(this) { save(list() + Entry(name, folder, size, parts.toList(), uid, System.currentTimeMillis(), thumb)) }
+        synchronized(this) { save(list() + Entry(name, folder, size, parts.toList(), uid, System.currentTimeMillis(), thumb, st)) }
     }
 
     // ---- Thumbnail (terenkripsi di channel, di-cache di perangkat) ----
@@ -295,6 +302,7 @@ class Drive(private val ctx: Context) {
     fun uploadBytes(name: String, data: ByteArray, folder: String) {
         check(data.isNotEmpty()) { "Catatan kosong" }
         val uid = hex(Crypto.random(16))
+        val st = activeStore
         val parts = mutableListOf<Part>()
         try {
             var off = 0
@@ -302,14 +310,14 @@ class Drive(private val ctx: Context) {
                 val n = minOf(CHUNK, data.size - off)
                 val sealed = Crypto.seal(key, data.copyOfRange(off, off + n), "$uid:${parts.size}")
                 val num = parts.size + 1
-                parts += mirror(retry { send("$uid.$num", sealed) })
+                parts += retry { send("$uid.$num", sealed, st) }
                 off += n
             }
         } catch (e: Throwable) {
-            parts.forEach { deleteMsg(it) }
+            parts.forEach { deleteMsg(it, st) }
             throw e
         }
-        synchronized(this) { save(list() + Entry(name, folder, data.size.toLong(), parts.toList(), uid, System.currentTimeMillis())) }
+        synchronized(this) { save(list() + Entry(name, folder, data.size.toLong(), parts.toList(), uid, System.currentTimeMillis(), null, st)) }
     }
 
     // ---- Channel kedua (salinan) ----
@@ -323,8 +331,8 @@ class Drive(private val ctx: Context) {
         return p.copy(mirrorId = msg.getJSONObject("document").getString("file_id"), mirrorMsg = msg.getLong("message_id"))
     }
 
-    private fun deleteMsg(p: Part) {
-        runCatching { call("deleteMessage", formTo(chat, "message_id" to "${p.msgId}")) }
+    private fun deleteMsg(p: Part, st: Int = 0) {
+        runCatching { call("deleteMessage", formTo(chatOf(st), "message_id" to "${p.msgId}")) }
         if (p.mirrorMsg != 0L && chat2.isNotEmpty()) runCatching { call("deleteMessage", formTo(chat2, "message_id" to "${p.mirrorMsg}")) }
     }
 
@@ -498,7 +506,7 @@ class Drive(private val ctx: Context) {
     @Synchronized
     fun delete(items: List<Entry>) {
         save(list() - items.toSet())
-        items.flatMap { it.parts + listOfNotNull(it.thumb) }.forEach { runCatching { deleteMsg(it) } }
+        items.forEach { e -> (e.parts + listOfNotNull(e.thumb)).forEach { runCatching { deleteMsg(it, e.store) } } }
     }
 
     @Synchronized
@@ -524,6 +532,6 @@ class Drive(private val ctx: Context) {
     @Synchronized
     fun delete(e: Entry) {
         save(list() - e)
-        (e.parts + listOfNotNull(e.thumb)).forEach { runCatching { deleteMsg(it) } }
+        (e.parts + listOfNotNull(e.thumb)).forEach { runCatching { deleteMsg(it, e.store) } }
     }
 }

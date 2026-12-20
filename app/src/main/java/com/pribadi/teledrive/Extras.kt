@@ -20,7 +20,7 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 
-enum class PinMode { SET, UNLOCK, REMOVE }
+enum class PinMode { SET, UNLOCK, REMOVE, VAULT }
 class PinReq(val path: String, val mode: PinMode, val then: String?)
 
 @Composable

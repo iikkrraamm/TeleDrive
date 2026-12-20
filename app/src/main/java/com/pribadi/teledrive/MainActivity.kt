@@ -1,6 +1,9 @@
 package com.pribadi.teledrive
 
 import android.os.Bundle
+import androidx.compose.material3.FilledTonalButton
+import androidx.compose.foundation.lazy.grid.GridItemSpan
+import androidx.compose.foundation.layout.width
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.runtime.DisposableEffect
@@ -250,10 +253,12 @@ fun App(drive: Drive, scope: CoroutineScope, shared: List<Uri>, themeMode: Strin
     val lockedPaths = remember(lockVersion) { drive.lockedPaths() }
     var pinFor by remember { mutableStateOf<PinReq?>(null) }
     var pinError by remember { mutableStateOf<String?>(null) }
+    var vaultOpen by remember { mutableStateOf(false) }
+    var activeStore by remember { mutableIntStateOf(drive.activeStore) }
     val lifecycle = LocalLifecycleOwner.current.lifecycle
     DisposableEffect(lifecycle) {
         // folder terkunci dikunci lagi setiap aplikasi ke latar belakang
-        val obs = LifecycleEventObserver { _, ev -> if (ev == Lifecycle.Event.ON_STOP) sessionUnlocked = emptySet() }
+        val obs = LifecycleEventObserver { _, ev -> if (ev == Lifecycle.Event.ON_STOP) { sessionUnlocked = emptySet(); vaultOpen = false } }
         lifecycle.addObserver(obs)
         onDispose { lifecycle.removeObserver(obs) }
     }
@@ -431,6 +436,13 @@ fun App(drive: Drive, scope: CoroutineScope, shared: List<Uri>, themeMode: Strin
                     onFolder = { openFolder(it) },
                     onRenameFolder = { p -> if (!busy) renameFolder = p },
                     locked = lockedPaths, visible = visible, onLockToggle = { p -> toggleLock(p) },
+                    vaultOpen = vaultOpen,
+                    onHideVault = { vaultOpen = false; sessionUnlocked = emptySet() },
+                    onPullSecret = { if (!vaultOpen && lockedPaths.isNotEmpty()) { pinError = null; pinFor = PinReq("", PinMode.VAULT, null) } },
+                    hasLocks = lockedPaths.isNotEmpty(),
+                    hasSecond = drive.mirrorChat().isNotEmpty(),
+                    activeStore = if (drive.mirrorChat().isNotEmpty()) activeStore else 0,
+                    onToggleStore = { activeStore = 1 - activeStore; drive.activeStore = activeStore },
                 ),
             )
         }
@@ -532,11 +544,15 @@ fun App(drive: Drive, scope: CoroutineScope, shared: List<Uri>, themeMode: Strin
     pinFor?.let { req ->
         val nm = req.path.substringAfterLast('/')
         PinDialog(
-            title = when (req.mode) { PinMode.SET -> "Kunci folder"; PinMode.UNLOCK -> "Folder terkunci"; PinMode.REMOVE -> "Buka kunci folder" },
+            title = when (req.mode) {
+                PinMode.SET -> "Kunci folder"; PinMode.UNLOCK -> "Folder terkunci"
+                PinMode.REMOVE -> "Buka kunci folder"; PinMode.VAULT -> "Folder rahasia"
+            },
             body = when (req.mode) {
-                PinMode.SET -> "Buat PIN 4–8 angka untuk “$nm”. PIN disimpan di perangkat ini saja. Kalau PIN lupa, folder tidak bisa dibuka lagi dari aplikasi."
+                PinMode.SET -> "Buat PIN 4–8 angka untuk “$nm”. Folder akan disembunyikan. PIN disimpan di perangkat ini saja."
                 PinMode.UNLOCK -> "Masukkan PIN untuk membuka “$nm”."
                 PinMode.REMOVE -> "Masukkan PIN untuk menghapus kunci dari “$nm”."
+                PinMode.VAULT -> "Masukkan PIN folder untuk menampilkan folder rahasia."
             },
             twoFields = req.mode == PinMode.SET,
             error = pinError,
@@ -547,8 +563,12 @@ fun App(drive: Drive, scope: CoroutineScope, shared: List<Uri>, themeMode: Strin
                         PinMode.SET -> {
                             withContext(Dispatchers.IO) { drive.setLock(req.path, pin) }
                             lockVersion++
-                            sessionUnlocked = sessionUnlocked + req.path
                             pinFor = null
+                        }
+                        PinMode.VAULT -> {
+                            val matched = withContext(Dispatchers.IO) { lockedPaths.filter { drive.checkLock(it, pin) } }
+                            if (matched.isEmpty()) pinError = "PIN salah"
+                            else { sessionUnlocked = sessionUnlocked + matched; vaultOpen = true; pinFor = null }
                         }
                         PinMode.UNLOCK, PinMode.REMOVE -> {
                             val ok = withContext(Dispatchers.IO) { drive.checkLock(req.path, pin) }
@@ -1010,7 +1030,7 @@ private fun FileRow(e: Entry, showPath: Boolean, a: FileActions) {
     val ext = e.name.substringAfterLast('.', "").take(4).uppercase()
     val tint = tintFor(ext)
     val kind = kindOf(e.name)
-    val meta = listOfNotNull(formatDate(e.created), formatSize(e.size)).joinToString(" · ") + if (showPath) ", di /${e.folder}" else ""
+    val meta = listOfNotNull(formatDate(e.created), formatSize(e.size), if (e.store == 1) "Drive 2" else null).joinToString(" · ") + if (showPath) ", di /${e.folder}" else ""
     val sel = LocalSelection.current
     val checked = e.id in sel.ids
     Box {
