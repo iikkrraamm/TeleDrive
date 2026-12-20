@@ -883,52 +883,55 @@ private fun FileList(files: List<Entry>, folder: String, query: String, view: St
     val showBanner = rootView && a.vaultOpen
     val header = if (showBanner) 1 else 0
     val sel = LocalSelection.current
+    val empty = subs.isEmpty() && shown.isEmpty() && !showBanner
 
-    if (subs.isEmpty() && shown.isEmpty() && !showBanner) {
-        Box(Modifier.fillMaxSize().pullToSecret(canPull, { true }, a.onPullSecret)) {
-            EmptyState(
-                title = if (searching) "Tidak ada hasil" else "Folder ini masih kosong",
-                hint = if (searching) "Tidak ada file bernama “$query”." else "Ketuk Baru untuk menambahkan folder atau catatan.",
-            )
-        }
-        return
-    }
-    fun countOf(path: String) = if (path in a.locked) -1 else files.count { it.folder == path || it.folder.startsWith("$path/") }
-    if (view == "grid") {
+    if (view == "grid" && !empty) {
         val grid = rememberLazyGridState()
-        LazyVerticalGrid(
-            columns = GridCells.Adaptive(112.dp), state = grid,
-            modifier = Modifier.fillMaxSize()
-                .twoFingerSelect(grid.adapter(), shown, subs.size + header, sel)
-                .pullToSecret(canPull, { grid.firstVisibleItemIndex == 0 && grid.firstVisibleItemScrollOffset == 0 }, a.onPullSecret),
-            contentPadding = PaddingValues(start = 12.dp, end = 12.dp, top = 4.dp, bottom = 104.dp),
-            horizontalArrangement = Arrangement.spacedBy(12.dp), verticalArrangement = Arrangement.spacedBy(16.dp),
-        ) {
-            if (showBanner) item(span = { GridItemSpan(maxLineSpan) }) { VaultBanner(a.onHideVault) }
-            items(subs, key = { "d:$it" }) { s ->
-                val path = prefix + s
-                FolderTile(s, countOf(path), path in a.locked, { a.onFolder(path) }, { a.onRenameFolder(path) }, { a.onLockToggle(path) })
+        Box(Modifier.fillMaxSize().pullToSecret(canPull, { grid.firstVisibleItemIndex == 0 && grid.firstVisibleItemScrollOffset == 0 }, a.onPullSecret)) {
+            LazyVerticalGrid(
+                columns = GridCells.Adaptive(112.dp), state = grid,
+                modifier = Modifier.fillMaxSize().twoFingerSelect(grid.adapter(), shown, subs.size + header, sel),
+                contentPadding = PaddingValues(start = 12.dp, end = 12.dp, top = 4.dp, bottom = 104.dp),
+                horizontalArrangement = Arrangement.spacedBy(12.dp), verticalArrangement = Arrangement.spacedBy(16.dp),
+            ) {
+                if (showBanner) item(span = { GridItemSpan(maxLineSpan) }) { VaultBanner(a.onHideVault) }
+                items(subs, key = { "d:$it" }) { s ->
+                    val path = prefix + s
+                    FolderTile(s, countOf(files, path, a), path in a.locked, { a.onFolder(path) }, { a.onRenameFolder(path) }, { a.onLockToggle(path) })
+                }
+                items(shown, key = { fileKey(it) }) { e -> FileTile(e, a) }
             }
-            items(shown, key = { fileKey(it) }) { e -> FileTile(e, a) }
         }
     } else {
         val list = rememberLazyListState()
-        LazyColumn(
-            state = list,
-            modifier = Modifier.fillMaxSize()
-                .twoFingerSelect(list.adapter(), shown, subs.size + header, sel)
-                .pullToSecret(canPull, { list.firstVisibleItemIndex == 0 && list.firstVisibleItemScrollOffset == 0 }, a.onPullSecret),
-            contentPadding = PaddingValues(start = 8.dp, end = 8.dp, top = 4.dp, bottom = 104.dp),
-        ) {
-            if (showBanner) item { VaultBanner(a.onHideVault) }
-            items(subs, key = { "d:$it" }) { s ->
-                val path = prefix + s
-                FolderRow(s, countOf(path), path in a.locked, { a.onFolder(path) }, { a.onRenameFolder(path) }, { a.onLockToggle(path) })
+        Box(Modifier.fillMaxSize().pullToSecret(canPull, { list.firstVisibleItemIndex == 0 && list.firstVisibleItemScrollOffset == 0 }, a.onPullSecret)) {
+            LazyColumn(
+                state = list,
+                modifier = Modifier.fillMaxSize().twoFingerSelect(list.adapter(), shown, subs.size + header, sel),
+                contentPadding = PaddingValues(start = 8.dp, end = 8.dp, top = 4.dp, bottom = 104.dp),
+            ) {
+                if (empty) item {
+                    Box(Modifier.fillParentMaxSize()) {
+                        EmptyState(
+                            title = if (searching) "Tidak ada hasil" else "Folder ini masih kosong",
+                            hint = if (searching) "Tidak ada file bernama “$query”." else "Ketuk Baru untuk menambahkan folder atau catatan.",
+                        )
+                    }
+                }
+                if (showBanner) item { VaultBanner(a.onHideVault) }
+                items(subs, key = { "d:$it" }) { s ->
+                    val path = prefix + s
+                    FolderRow(s, countOf(files, path, a), path in a.locked, { a.onFolder(path) }, { a.onRenameFolder(path) }, { a.onLockToggle(path) })
+                }
+                items(shown, key = { fileKey(it) }) { e -> FileRow(e, showPath = searching, a = a) }
             }
-            items(shown, key = { fileKey(it) }) { e -> FileRow(e, showPath = searching, a = a) }
         }
     }
 }
+
+// -1 = folder terkunci (jumlah file disembunyikan)
+private fun countOf(files: List<Entry>, path: String, a: FileActions): Int =
+    if (path in a.locked) -1 else files.count { it.folder == path || it.folder.startsWith("$path/") }
 
 @Composable
 private fun FolderRow(name: String, count: Int, locked: Boolean, onOpen: () -> Unit, onRename: () -> Unit, onLock: () -> Unit) {

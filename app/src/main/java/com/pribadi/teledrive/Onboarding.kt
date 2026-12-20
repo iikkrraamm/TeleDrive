@@ -308,7 +308,7 @@ private fun ChannelStep(bot: BotInfo, token: String, drive: Drive, onBack: () ->
 }
 
 @Composable
-private fun ChatCard(c: ChatInfo, loading: Boolean, enabled: Boolean, onClick: () -> Unit) {
+fun ChatCard(c: ChatInfo, loading: Boolean, enabled: Boolean, onClick: () -> Unit) {
     val kind = when (c.type) { "channel" -> "Channel"; "supergroup" -> "Grup super"; else -> "Grup" }
     Surface(
         shape = RoundedCornerShape(18.dp), color = MaterialTheme.colorScheme.surface,

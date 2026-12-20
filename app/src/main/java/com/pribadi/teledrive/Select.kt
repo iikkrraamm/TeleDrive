@@ -18,7 +18,9 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.composed
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
-import androidx.compose.ui.input.pointer.positionChange
+import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
+import androidx.compose.ui.input.nestedscroll.NestedScrollSource
+import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
@@ -174,24 +176,29 @@ fun FolderSheet(
     }
 }
 
-// Tarik ke bawah dari posisi paling atas untuk membuka folder rahasia; tidak mengambil sentuhan dari scroll
-fun Modifier.pullToSecret(enabled: Boolean, atTop: () -> Boolean, onPull: () -> Unit): Modifier = composed {
-    val threshold = with(LocalDensity.current) { 220.dp.toPx() }
-    val top by rememberUpdatedState(atTop)
-    val pull by rememberUpdatedState(onPull)
-    pointerInput(enabled) {
-        if (!enabled) return@pointerInput
-        awaitEachGesture {
-            awaitFirstDown(requireUnconsumed = false)
-            var total = 0f
-            var fired = false
-            while (true) {
-                val event = awaitPointerEvent()
-                if (event.changes.count { it.pressed } != 1) break
-                val c = event.changes.first { it.pressed }
-                total = if (top()) total + c.positionChange().y else 0f
-                if (!fired && total > threshold) { fired = true; pull() }
-            }
-        }
+// Tarik ke bawah saat daftar sudah di paling atas: membaca sisa geseran (tidak mengambil sentuhan)
+class PullToSecret(private val threshold: Float, private val atTop: () -> Boolean, private val onPull: () -> Unit) : NestedScrollConnection {
+    private var acc = 0f
+    override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset {
+        if (available.y < 0f) acc = 0f
+        return Offset.Zero
     }
+    override fun onPostScroll(consumed: Offset, available: Offset, source: NestedScrollSource): Offset {
+        if (source == NestedScrollSource.UserInput && atTop() && available.y > 0f) {
+            acc += available.y
+            if (acc > threshold) { acc = 0f; onPull() }
+        }
+        return Offset.Zero
+    }
+}
+
+fun Modifier.pullToSecret(enabled: Boolean, atTop: () -> Boolean, onPull: () -> Unit): Modifier = composed {
+    val threshold = with(LocalDensity.current) { 200.dp.toPx() }
+    val topState = rememberUpdatedState(atTop)
+    val pullState = rememberUpdatedState(onPull)
+    val enabledState = rememberUpdatedState(enabled)
+    val conn = remember(threshold) {
+        PullToSecret(threshold, { val f = topState.value; f() }, { if (enabledState.value) { val f = pullState.value; f() } })
+    }
+    this.nestedScroll(conn)
 }

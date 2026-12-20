@@ -12,7 +12,9 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.platform.LocalUriHandler
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -89,46 +91,78 @@ fun NoteDialog(taken: (String) -> Boolean, onDismiss: () -> Unit, onSave: (Strin
 
 @Composable
 fun MirrorDialog(drive: Drive, onDismiss: () -> Unit, onSaved: (String) -> Unit) {
-    var id by remember { mutableStateOf("") }
-    var err by remember { mutableStateOf<String?>(null) }
-    var busy by remember { mutableStateOf(false) }
+    val uri = LocalUriHandler.current
     val scope = rememberCoroutineScope()
-    AlertDialog(
-        onDismissRequest = { if (!busy) onDismiss() },
-        title = { Text("Channel kedua") },
-        text = {
-            Column {
-                Text("Masukkan ID channel kedua (diawali -100). Bot harus sudah menjadi admin di sana.",
-                    style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                OutlinedTextField(id, { id = it.trim() }, singleLine = true, label = { Text("ID channel") },
-                    shape = RoundedCornerShape(14.dp), modifier = Modifier.padding(top = 8.dp))
-                if (err != null) Text(err ?: "", color = MaterialTheme.colorScheme.error, modifier = Modifier.padding(top = 8.dp))
+    val mainId = drive.prefs.getString("chat", "") ?: ""
+    val token = drive.prefs.getString("token", "") ?: ""
+    var bot by remember { mutableStateOf<BotInfo?>(null) }
+    var chats by remember { mutableStateOf<List<ChatInfo>>(emptyList()) }
+    var err by remember { mutableStateOf<String?>(null) }
+    var picking by remember { mutableStateOf<Long?>(null) }
+
+    // Cari channel otomatis tiap beberapa detik, sama seperti saat pengaturan awal
+    LaunchedEffect(Unit) {
+        try { bot = withContext(Dispatchers.IO) { drive.checkBot(token) } } catch (x: CancellationException) { throw x } catch (x: Exception) { err = x.message }
+        while (true) {
+            try {
+                chats = withContext(Dispatchers.IO) { drive.findChats(token) }.filter { it.id.toString() != mainId }
+            } catch (x: CancellationException) { throw x } catch (_: Exception) { }
+            delay(3000)
+        }
+    }
+
+    fun pick(id: Long) {
+        val b = bot ?: return
+        if (picking != null) return
+        picking = id; err = null
+        scope.launch {
+            try {
+                withContext(Dispatchers.IO) { drive.verifyChat(token, b.id, id) }
+                drive.setMirrorChat(id.toString())
+                onSaved(id.toString())
+            } catch (x: CancellationException) {
+                throw x
+            } catch (x: Exception) {
+                err = x.message ?: "Gagal memeriksa channel"
+                picking = null
             }
-        },
-        confirmButton = {
-            TextButton(enabled = !busy && id.toLongOrNull() != null, onClick = {
-                busy = true; err = null
-                scope.launch {
-                    try {
-                        withContext(Dispatchers.IO) {
-                            val token = drive.prefs.getString("token", "")!!
-                            val me = drive.checkBot(token)
-                            val chatId = id.toLong()
-                            if (chatId.toString() == drive.prefs.getString("chat", "")) error("Itu channel utama. Pilih channel lain.")
-                            drive.verifyChat(token, me.id, chatId)
-                        }
-                        drive.setMirrorChat(id)
-                        onSaved(id)
-                    } catch (x: CancellationException) {
-                        throw x
-                    } catch (x: Exception) {
-                        err = x.message ?: "Gagal memeriksa channel"
-                        busy = false
+        }
+    }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Pilih Drive 2") },
+        text = {
+            Column(Modifier.verticalScroll(rememberScrollState())) {
+                Text(
+                    "Drive 2 adalah channel terpisah. Pilih channel di bawah, lalu bot akan dijadikan admin.",
+                    style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                Spacer(Modifier.height(12.dp))
+                Button(
+                    onClick = { bot?.let { uri.openUri("https://t.me/${it.username}?startchannel&admin=post_messages+edit_messages+delete_messages") } },
+                    enabled = bot != null, shape = RoundedCornerShape(14.dp), modifier = Modifier.fillMaxWidth(),
+                ) { Text("Tambahkan bot ke channel") }
+                Spacer(Modifier.height(16.dp))
+                if (chats.isEmpty()) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp, color = MaterialTheme.colorScheme.primary)
+                        Spacer(Modifier.width(12.dp))
+                        Text("Menunggu channel… kirim satu pesan di channel itu.", color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                } else {
+                    Text("Channel ditemukan", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Spacer(Modifier.height(8.dp))
+                    chats.forEach { c ->
+                        ChatCard(c, loading = picking == c.id, enabled = picking == null) { pick(c.id) }
+                        Spacer(Modifier.height(8.dp))
                     }
                 }
-            }) { Text("Simpan") }
+                err?.let { Text(it, color = MaterialTheme.colorScheme.error, modifier = Modifier.padding(top = 8.dp)) }
+            }
         },
-        dismissButton = { TextButton(enabled = !busy, onClick = onDismiss) { Text("Batal") } },
+        confirmButton = {},
+        dismissButton = { TextButton(enabled = picking == null, onClick = onDismiss) { Text("Tutup") } },
         containerColor = MaterialTheme.colorScheme.surface,
     )
 }
