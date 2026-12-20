@@ -1,6 +1,12 @@
 package com.pribadi.teledrive
 
 import android.os.Bundle
+import androidx.compose.material.icons.filled.Share
+import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.automirrored.filled.ExitToApp
+import androidx.compose.material.icons.automirrored.filled.ArrowForward
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.layout.width
@@ -248,6 +254,7 @@ fun App(drive: Drive, scope: CoroutineScope, shared: List<Uri>, themeMode: Strin
     var sortAsc by remember { mutableStateOf(drive.prefs.getBoolean("asc", true)) }
     val notifPerm = rememberLauncherForActivityResult(RequestPermission()) { }
     var noteDialog by remember { mutableStateOf(false) }
+    var editing by remember { mutableStateOf<Entry?>(null) }
     var sessionUnlocked by remember { mutableStateOf(setOf<String>()) }
     var lockVersion by remember { mutableIntStateOf(0) }
     val lockedPaths = remember(lockVersion) { drive.lockedPaths() }
@@ -425,11 +432,12 @@ fun App(drive: Drive, scope: CoroutineScope, shared: List<Uri>, themeMode: Strin
                 onNewFolder = { newFolderDialog = true },
                 onNote = { noteDialog = true },
                 onMenu = { uiScope.launch { panelState.open() } },
+                panelProgress = { panelState.progress.value },
                 a = FileActions(
                     onDownload = { e -> target = e; create.launch(e.name) },
                     onDelete = { e -> if (!busy) toDelete = e },
                     onRename = { e -> if (!busy) renameFile = e },
-                    onOpen = { e -> viewing = e },
+                    onOpen = { e -> if (isTextFile(e.name)) editing = e else viewing = e },
                     onMove = { e -> if (!busy) moving = listOf(e) },
                     onShare = { e -> external(e, false) },
                     onOpenWith = { e -> external(e, true) },
@@ -475,6 +483,8 @@ fun App(drive: Drive, scope: CoroutineScope, shared: List<Uri>, themeMode: Strin
             else -> AboutPage { page = null }
         }
     }
+
+    editing?.let { e -> TextEditor(drive, e, onClose = { editing = null }, onChanged = { files = drive.list() }) }
 
     viewing?.let { e ->
         val gallery = (if (query.isBlank()) files.filter { it.folder == folder } else files.filter { it.name.contains(query, ignoreCase = true) })
@@ -682,7 +692,7 @@ private fun RenameDialog(
 private fun Explorer(
     pad: PaddingValues, files: List<Entry>, folder: String, query: String, progress: String?,
     view: String, sortKey: String, sortAsc: Boolean, onView: (String) -> Unit, onSort: (String, Boolean) -> Unit,
-    onCancel: (() -> Unit)?, onQuery: (String) -> Unit, onNewFolder: () -> Unit, onNote: () -> Unit, onMenu: () -> Unit, a: FileActions,
+    onCancel: (() -> Unit)?, onQuery: (String) -> Unit, onNewFolder: () -> Unit, onNote: () -> Unit, onMenu: () -> Unit, panelProgress: () -> Float, a: FileActions,
 ) {
     val scheme = MaterialTheme.colorScheme
     Column(Modifier.fillMaxSize().padding(pad)) {
@@ -695,7 +705,7 @@ private fun Explorer(
                 modifier = Modifier.align(Alignment.CenterStart),
             ) {
                 Crossfade(atRoot, label = "navIcon") { root ->
-                    if (root) Icon(Icons.Default.Menu, contentDescription = "Menu") else Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Kembali")
+                    if (root) MenuCloseIcon(panelProgress) else Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Kembali")
                 }
             }
             AnimatedContent(
@@ -965,13 +975,7 @@ private fun FolderRow(name: String, count: Int, locked: Boolean, onOpen: () -> U
                 Icon(Icons.Default.MoreVert, contentDescription = "Opsi folder", tint = MaterialTheme.colorScheme.onSurfaceVariant)
             }
         }
-        DropdownMenu(
-            expanded = menu, onDismissRequest = { menu = false },
-            shape = RoundedCornerShape(16.dp), containerColor = MaterialTheme.colorScheme.surface,
-        ) {
-            DropdownMenuItem(text = { Text("Ganti nama") }, onClick = { menu = false; onRename() })
-            DropdownMenuItem(text = { Text(if (locked) "Buka kunci folder" else "Kunci folder") }, onClick = { menu = false; onLock() })
-        }
+        FolderMenu(menu, { menu = false }, name, count, locked, onOpen, onRename, onLock)
     }
 }
 
@@ -998,13 +1002,7 @@ private fun FolderTile(name: String, count: Int, locked: Boolean, onOpen: () -> 
                 }
             }
         }
-        DropdownMenu(
-            expanded = menu, onDismissRequest = { menu = false },
-            shape = RoundedCornerShape(16.dp), containerColor = MaterialTheme.colorScheme.surface,
-        ) {
-            DropdownMenuItem(text = { Text("Ganti nama") }, onClick = { menu = false; onRename() })
-            DropdownMenuItem(text = { Text(if (locked) "Buka kunci folder" else "Kunci folder") }, onClick = { menu = false; onLock() })
-        }
+        FolderMenu(menu, { menu = false }, name, count, locked, onOpen, onRename, onLock)
     }
 }
 
@@ -1022,7 +1020,7 @@ private fun FileTile(e: Entry, a: FileActions) {
         Column(
             Modifier.clip(RoundedCornerShape(14.dp)).combinedClickable(
                 onLongClick = { sel.toggle(e.id) },
-                onClick = { if (sel.active) sel.toggle(e.id) else if (kind == Kind.OTHER) menu = true else a.onOpen(e) },
+                onClick = { if (sel.active) sel.toggle(e.id) else if (!opensInApp(e.name)) menu = true else a.onOpen(e) },
             ),
         ) {
             Box(
@@ -1051,26 +1049,46 @@ private fun FileTile(e: Entry, a: FileActions) {
 }
 
 @Composable
+private fun FolderMenu(
+    expanded: Boolean, onDismiss: () -> Unit, name: String, count: Int, locked: Boolean,
+    onOpen: () -> Unit, onRename: () -> Unit, onLock: () -> Unit,
+) {
+    if (!expanded) return
+    ActionSheet(
+        name, if (count < 0) "Terkunci" else "$count file",
+        listOf(
+            SheetAction("Buka", Icons.AutoMirrored.Filled.KeyboardArrowRight) { onOpen() },
+            SheetAction("Ganti nama", Icons.Default.Edit) { onRename() },
+            SheetAction(if (locked) "Buka kunci folder" else "Kunci folder", Icons.Default.Lock) { onLock() },
+        ),
+        onDismiss,
+    )
+}
+
+@Composable
 private fun FileMenu(expanded: Boolean, onDismiss: () -> Unit, e: Entry, a: FileActions) {
+    if (!expanded) return
     val kind = kindOf(e.name)
-    DropdownMenu(
-        expanded = expanded, onDismissRequest = onDismiss,
-        shape = RoundedCornerShape(16.dp), containerColor = MaterialTheme.colorScheme.surface,
-    ) {
-        if (kind != Kind.OTHER) DropdownMenuItem(
-            text = { Text(if (kind == Kind.IMAGE) "Buka" else "Putar") },
-            onClick = { onDismiss(); a.onOpen(e) },
+    val text = isTextFile(e.name)
+    val actions = buildList {
+        if (kind != Kind.OTHER || text) add(
+            SheetAction(
+                if (text) "Buka dan edit" else if (kind == Kind.IMAGE) "Buka" else "Putar",
+                if (text) Icons.Default.Edit else Icons.Default.PlayArrow,
+            ) { a.onOpen(e) },
         )
-        DropdownMenuItem(text = { Text("Buka dengan…") }, onClick = { onDismiss(); a.onOpenWith(e) })
-        DropdownMenuItem(text = { Text("Bagikan…") }, onClick = { onDismiss(); a.onShare(e) })
-        DropdownMenuItem(text = { Text("Ganti nama") }, onClick = { onDismiss(); a.onRename(e) })
-        DropdownMenuItem(text = { Text("Pindahkan") }, onClick = { onDismiss(); a.onMove(e) })
-        DropdownMenuItem(text = { Text("Unduh") }, onClick = { onDismiss(); a.onDownload(e) })
-        DropdownMenuItem(
-            text = { Text("Hapus", color = MaterialTheme.colorScheme.primary) },
-            onClick = { onDismiss(); a.onDelete(e) },
-        )
+        add(SheetAction("Buka dengan…", Icons.AutoMirrored.Filled.ExitToApp) { a.onOpenWith(e) })
+        add(SheetAction("Bagikan…", Icons.Default.Share) { a.onShare(e) })
+        add(SheetAction("Ganti nama", Icons.Default.Edit) { a.onRename(e) })
+        add(SheetAction("Pindahkan", Icons.AutoMirrored.Filled.ArrowForward) { a.onMove(e) })
+        add(SheetAction("Unduh", DownloadIcon) { a.onDownload(e) })
+        add(SheetAction("Hapus", Icons.Default.Delete, true) { a.onDelete(e) })
     }
+    ActionSheet(
+        e.name,
+        listOfNotNull(formatSize(e.size), formatDate(e.created), if (e.store == 1) "Drive 2" else null).joinToString(" · "),
+        actions, onDismiss,
+    )
 }
 
 @OptIn(ExperimentalFoundationApi::class)
@@ -1089,7 +1107,7 @@ private fun FileRow(e: Entry, showPath: Boolean, a: FileActions) {
                 .background(if (checked) MaterialTheme.colorScheme.primaryContainer else Color.Transparent)
                 .combinedClickable(
                     onLongClick = { sel.toggle(e.id) },
-                    onClick = { if (sel.active) sel.toggle(e.id) else if (kind == Kind.OTHER) menu = true else a.onOpen(e) },
+                    onClick = { if (sel.active) sel.toggle(e.id) else if (!opensInApp(e.name)) menu = true else a.onOpen(e) },
                 )
                 .padding(start = 12.dp, top = 10.dp, bottom = 10.dp, end = 4.dp),
             verticalAlignment = Alignment.CenterVertically,

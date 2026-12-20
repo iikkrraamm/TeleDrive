@@ -299,10 +299,9 @@ class Drive(private val ctx: Context) {
         return File(dir, e.name).also { src.copyTo(it, overwrite = true) }
     }
 
-    fun uploadBytes(name: String, data: ByteArray, folder: String) {
+    fun uploadBytes(name: String, data: ByteArray, folder: String, st: Int = activeStore) {
         check(data.isNotEmpty()) { "Catatan kosong" }
         val uid = hex(Crypto.random(16))
-        val st = activeStore
         val parts = mutableListOf<Part>()
         try {
             var off = 0
@@ -318,6 +317,14 @@ class Drive(private val ctx: Context) {
             throw e
         }
         synchronized(this) { save(list() + Entry(name, folder, data.size.toLong(), parts.toList(), uid, System.currentTimeMillis(), null, st)) }
+    }
+
+    // Simpan perubahan file teks: unggah versi baru di drive yang sama, lalu hapus versi lama
+    fun replaceText(old: Entry, data: ByteArray): Entry {
+        check(data.isNotEmpty()) { "File tidak boleh kosong" }
+        uploadBytes(old.name, data, old.folder, old.store)
+        delete(old)
+        return list().last { it.name == old.name && it.folder == old.folder }
     }
 
     // ---- Channel kedua (salinan) ----

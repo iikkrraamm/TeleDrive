@@ -1,6 +1,24 @@
 package com.pribadi.teledrive
 
 import androidx.compose.foundation.layout.*
+import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.drawscope.rotate
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.sp
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -165,5 +183,157 @@ fun MirrorDialog(drive: Drive, onDismiss: () -> Unit, onSaved: (String) -> Unit)
         confirmButton = {},
         dismissButton = { TextButton(enabled = picking == null, onClick = onDismiss) { Text("Tutup") } },
         containerColor = MaterialTheme.colorScheme.surface,
+    )
+}
+
+private val textExt = setOf("txt", "md", "markdown", "json", "csv", "tsv", "log", "xml", "yml", "yaml", "ini", "conf", "cfg",
+    "properties", "sh", "bat", "kt", "kts", "java", "py", "js", "ts", "html", "htm", "css", "sql", "toml", "tex", "srt", "gradle")
+
+fun isTextFile(name: String) = name.substringAfterLast('.', "").lowercase() in textExt
+fun opensInApp(name: String) = kindOf(name) != Kind.OTHER || isTextFile(name)
+
+// Ikon ☰ yang berubah menjadi ✕ mengikuti progres panel samping (digambar tanpa recomposition)
+@Composable
+fun MenuCloseIcon(progress: () -> Float, color: Color = LocalContentColor.current) {
+    Canvas(Modifier.size(24.dp)) {
+        val p = progress().coerceIn(0f, 1f)
+        val cx = size.width / 2
+        val cy = size.height / 2
+        val half = size.width * 0.42f
+        val gap = size.height * 0.26f
+        val stroke = 2.dp.toPx()
+        fun line(offset: Float, angle: Float, alpha: Float) {
+            rotate(angle, Offset(cx, cy)) {
+                drawLine(color.copy(alpha = alpha), Offset(cx - half, cy + offset), Offset(cx + half, cy + offset), strokeWidth = stroke, cap = StrokeCap.Round)
+            }
+        }
+        line(-gap * (1 - p), 45f * p, 1f)
+        line(0f, 0f, 1f - p)
+        line(gap * (1 - p), -45f * p, 1f)
+    }
+}
+
+class SheetAction(val label: String, val icon: ImageVector, val destructive: Boolean = false, val onClick: () -> Unit)
+
+// Drawer aksi dari bawah (gaya yang sama dengan opsi simpan gambar)
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun ActionSheet(title: String, subtitle: String, actions: List<SheetAction>, onDismiss: () -> Unit) {
+    val scheme = MaterialTheme.colorScheme
+    val state = rememberModalBottomSheetState()
+    val scope = rememberCoroutineScope()
+    fun finish(after: () -> Unit) {
+        scope.launch { state.hide() }.invokeOnCompletion { onDismiss(); after() }
+    }
+    ModalBottomSheet(onDismissRequest = onDismiss, sheetState = state, containerColor = scheme.surface) {
+        Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(horizontal = 16.dp).padding(bottom = 16.dp).navigationBarsPadding()) {
+            Text(title, Modifier.padding(horizontal = 4.dp), style = MaterialTheme.typography.titleMedium, maxLines = 2, overflow = TextOverflow.Ellipsis)
+            if (subtitle.isNotEmpty()) Text(
+                subtitle, Modifier.padding(horizontal = 4.dp, vertical = 4.dp),
+                style = MaterialTheme.typography.bodySmall, color = scheme.onSurfaceVariant,
+            )
+            Spacer(Modifier.height(12.dp))
+            Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(18.dp)).background(scheme.background)) {
+                actions.forEachIndexed { i, a ->
+                    if (i > 0) HorizontalDivider(Modifier.padding(start = 56.dp), color = scheme.outline.copy(alpha = 0.2f))
+                    val tint = if (a.destructive) scheme.error else scheme.onSurface
+                    Row(
+                        Modifier.fillMaxWidth().clickable { finish(a.onClick) }.padding(horizontal = 20.dp, vertical = 16.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Icon(a.icon, null, tint = tint)
+                        Spacer(Modifier.width(14.dp))
+                        Text(a.label, style = MaterialTheme.typography.titleMedium, color = tint)
+                    }
+                }
+            }
+        }
+    }
+}
+
+// Editor teks bawaan: buka, ubah, simpan (versi baru menggantikan yang lama)
+@Composable
+fun TextEditor(drive: Drive, start: Entry, onClose: () -> Unit, onChanged: () -> Unit) {
+    val scheme = MaterialTheme.colorScheme
+    val scope = rememberCoroutineScope()
+    var entry by remember { mutableStateOf(start) }
+    var original by remember { mutableStateOf<String?>(null) }
+    var text by remember { mutableStateOf("") }
+    var loadError by remember { mutableStateOf<String?>(null) }
+    var saving by remember { mutableStateOf(false) }
+    var confirmExit by remember { mutableStateOf(false) }
+    var message by remember { mutableStateOf<String?>(null) }
+
+    LaunchedEffect(start) {
+        if (start.size > 1_500_000) { loadError = "File terlalu besar untuk diedit di aplikasi (maks. 1,5 MB). Gunakan Buka dengan…"; return@LaunchedEffect }
+        try {
+            val s = withContext(Dispatchers.IO) { drive.preview(start) {}.readText() }
+            original = s; text = s
+        } catch (x: CancellationException) {
+            throw x
+        } catch (x: Exception) {
+            loadError = "Gagal membuka: ${x.message}"
+        }
+    }
+    val modified = original != null && text != original
+    BackHandler { if (modified) confirmExit = true else onClose() }
+
+    fun save() {
+        if (saving) return
+        saving = true; message = null
+        scope.launch {
+            try {
+                val data = text.toByteArray(Charsets.UTF_8)
+                entry = withContext(Dispatchers.IO) { drive.replaceText(entry, data) }
+                original = text
+                message = "Tersimpan"
+                onChanged()
+            } catch (x: CancellationException) {
+                throw x
+            } catch (x: Exception) {
+                message = "Gagal menyimpan: ${x.message}"
+            }
+            saving = false
+        }
+    }
+
+    Surface(Modifier.fillMaxSize(), color = scheme.background) {
+        Column(Modifier.fillMaxSize().safeDrawingPadding()) {
+            Row(Modifier.fillMaxWidth().padding(horizontal = 4.dp, vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+                IconButton(onClick = { if (modified) confirmExit = true else onClose() }) {
+                    Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Kembali")
+                }
+                Column(Modifier.weight(1f)) {
+                    Text(entry.name, style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Text(
+                        message ?: if (modified) "Belum disimpan" else "Tidak ada perubahan",
+                        style = MaterialTheme.typography.bodySmall, color = scheme.onSurfaceVariant,
+                    )
+                }
+                Button(onClick = { save() }, enabled = modified && !saving, shape = RoundedCornerShape(14.dp)) {
+                    Text(if (saving) "Menyimpan…" else "Simpan")
+                }
+                Spacer(Modifier.width(8.dp))
+            }
+            val err = loadError
+            when {
+                err != null -> Text(err, Modifier.padding(24.dp), color = scheme.onSurfaceVariant)
+                original == null -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { CircularProgressIndicator() }
+                else -> BasicTextField(
+                    value = text, onValueChange = { text = it; message = null },
+                    modifier = Modifier.fillMaxSize().padding(horizontal = 16.dp, vertical = 8.dp).imePadding(),
+                    textStyle = TextStyle(fontFamily = FontFamily.Monospace, fontSize = 14.sp, lineHeight = 21.sp, color = scheme.onBackground),
+                    cursorBrush = SolidColor(scheme.primary),
+                )
+            }
+        }
+    }
+    if (confirmExit) AlertDialog(
+        onDismissRequest = { confirmExit = false },
+        title = { Text("Buang perubahan?") },
+        text = { Text("Perubahan pada “${entry.name}” belum disimpan.") },
+        confirmButton = { TextButton(onClick = { confirmExit = false; onClose() }) { Text("Buang") } },
+        dismissButton = { TextButton(onClick = { confirmExit = false }) { Text("Tetap edit") } },
+        containerColor = scheme.surface,
     )
 }
