@@ -1,6 +1,13 @@
 package com.pribadi.teledrive
 
 import android.os.Bundle
+import androidx.compose.material.icons.filled.Lock
+import androidx.compose.material.icons.filled.Edit
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.ui.platform.LocalLifecycleOwner
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
 import android.Manifest
 import android.content.ActivityNotFoundException
 import android.content.pm.PackageManager
