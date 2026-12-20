@@ -867,6 +867,15 @@ private fun VaultBanner(onHide: () -> Unit) {
 }
 
 @Composable
+private fun VaultSlot(visible: Boolean, onHide: () -> Unit) {
+    AnimatedVisibility(
+        visible,
+        enter = fadeIn(tween(280)) + expandVertically(tween(280)),
+        exit = fadeOut(tween(180)) + shrinkVertically(tween(220)),
+    ) { VaultBanner(onHide) }
+}
+
+@Composable
 private fun FileList(files: List<Entry>, folder: String, query: String, view: String, sortKey: String, sortAsc: Boolean, a: FileActions) {
     val searching = query.isNotBlank()
     val prefix = if (folder.isEmpty()) "" else "$folder/"
@@ -880,36 +889,38 @@ private fun FileList(files: List<Entry>, folder: String, query: String, view: St
     val shown = sortFiles(pool, sortKey, sortAsc)
     val rootView = folder.isEmpty() && !searching
     val canPull = rootView && a.hasLocks && !a.vaultOpen
-    val showBanner = rootView && a.vaultOpen
-    val header = if (showBanner) 1 else 0
+    val header = if (rootView) 1 else 0  // slot banner selalu ada di root agar indeks tetap stabil
     val sel = LocalSelection.current
-    val empty = subs.isEmpty() && shown.isEmpty() && !showBanner
+    val empty = subs.isEmpty() && shown.isEmpty()
 
     if (view == "grid" && !empty) {
         val grid = rememberLazyGridState()
-        Box(Modifier.fillMaxSize().pullToSecret(canPull, { grid.firstVisibleItemIndex == 0 && grid.firstVisibleItemScrollOffset == 0 }, a.onPullSecret)) {
+        Box(Modifier.fillMaxSize().pullToSecret(canPull, { grid.firstVisibleItemIndex == 0 && grid.firstVisibleItemScrollOffset == 0 }, a.onPullSecret, { sel.active })) {
             LazyVerticalGrid(
                 columns = GridCells.Adaptive(112.dp), state = grid,
                 modifier = Modifier.fillMaxSize().twoFingerSelect(grid.adapter(), shown, subs.size + header, sel),
                 contentPadding = PaddingValues(start = 12.dp, end = 12.dp, top = 4.dp, bottom = 104.dp),
                 horizontalArrangement = Arrangement.spacedBy(12.dp), verticalArrangement = Arrangement.spacedBy(16.dp),
             ) {
-                if (showBanner) item(span = { GridItemSpan(maxLineSpan) }) { VaultBanner(a.onHideVault) }
+                if (rootView) item(span = { GridItemSpan(maxLineSpan) }) { VaultSlot(a.vaultOpen, a.onHideVault) }
                 items(subs, key = { "d:$it" }) { s ->
                     val path = prefix + s
-                    FolderTile(s, countOf(files, path, a), path in a.locked, { a.onFolder(path) }, { a.onRenameFolder(path) }, { a.onLockToggle(path) })
+                    Box(Modifier.fillMaxWidth().animateItem()) {
+                        FolderTile(s, countOf(files, path, a), path in a.locked, { a.onFolder(path) }, { a.onRenameFolder(path) }, { a.onLockToggle(path) })
+                    }
                 }
-                items(shown, key = { fileKey(it) }) { e -> FileTile(e, a) }
+                items(shown, key = { fileKey(it) }) { e -> Box(Modifier.fillMaxWidth().animateItem()) { FileTile(e, a) } }
             }
         }
     } else {
         val list = rememberLazyListState()
-        Box(Modifier.fillMaxSize().pullToSecret(canPull, { list.firstVisibleItemIndex == 0 && list.firstVisibleItemScrollOffset == 0 }, a.onPullSecret)) {
+        Box(Modifier.fillMaxSize().pullToSecret(canPull, { list.firstVisibleItemIndex == 0 && list.firstVisibleItemScrollOffset == 0 }, a.onPullSecret, { sel.active })) {
             LazyColumn(
                 state = list,
                 modifier = Modifier.fillMaxSize().twoFingerSelect(list.adapter(), shown, subs.size + header, sel),
                 contentPadding = PaddingValues(start = 8.dp, end = 8.dp, top = 4.dp, bottom = 104.dp),
             ) {
+                if (rootView) item { VaultSlot(a.vaultOpen, a.onHideVault) }
                 if (empty) item {
                     Box(Modifier.fillParentMaxSize()) {
                         EmptyState(
@@ -918,12 +929,13 @@ private fun FileList(files: List<Entry>, folder: String, query: String, view: St
                         )
                     }
                 }
-                if (showBanner) item { VaultBanner(a.onHideVault) }
                 items(subs, key = { "d:$it" }) { s ->
                     val path = prefix + s
-                    FolderRow(s, countOf(files, path, a), path in a.locked, { a.onFolder(path) }, { a.onRenameFolder(path) }, { a.onLockToggle(path) })
+                    Box(Modifier.fillMaxWidth().animateItem()) {
+                        FolderRow(s, countOf(files, path, a), path in a.locked, { a.onFolder(path) }, { a.onRenameFolder(path) }, { a.onLockToggle(path) })
+                    }
                 }
-                items(shown, key = { fileKey(it) }) { e -> FileRow(e, showPath = searching, a = a) }
+                items(shown, key = { fileKey(it) }) { e -> Box(Modifier.fillMaxWidth().animateItem()) { FileRow(e, showPath = searching, a = a) } }
             }
         }
     }

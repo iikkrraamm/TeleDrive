@@ -176,29 +176,31 @@ fun FolderSheet(
     }
 }
 
-// Tarik ke bawah saat daftar sudah di paling atas: membaca sisa geseran (tidak mengambil sentuhan)
-class PullToSecret(private val threshold: Float, private val atTop: () -> Boolean, private val onPull: () -> Unit) : NestedScrollConnection {
-    private var acc = 0f
-    override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset {
-        if (available.y < 0f) acc = 0f
-        return Offset.Zero
-    }
-    override fun onPostScroll(consumed: Offset, available: Offset, source: NestedScrollSource): Offset {
-        if (source == NestedScrollSource.UserInput && atTop() && available.y > 0f) {
-            acc += available.y
-            if (acc > threshold) { acc = 0f; onPull() }
+// Tarik ke bawah dengan 2 jari saat daftar di paling atas. Tidak mengambil sentuhan 1 jari (scroll tetap jalan)
+fun Modifier.pullToSecret(enabled: Boolean, atTop: () -> Boolean, onPull: () -> Unit, blocked: () -> Boolean): Modifier = composed {
+    val threshold = with(LocalDensity.current) { 150.dp.toPx() }
+    val topS = rememberUpdatedState(atTop)
+    val pullS = rememberUpdatedState(onPull)
+    val blockS = rememberUpdatedState(blocked)
+    val enabledS = rememberUpdatedState(enabled)
+    pointerInput(threshold) {
+        awaitEachGesture {
+            awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
+            var prev: Float? = null
+            var total = 0f
+            var fired = false
+            while (true) {
+                val event = awaitPointerEvent(PointerEventPass.Main)
+                val pressed = event.changes.filter { it.pressed }
+                if (pressed.isEmpty()) break
+                if (pressed.size < 2) { prev = null; total = 0f; continue }
+                val y = pressed.map { it.position.y }.average().toFloat()
+                val p = prev
+                if (p != null && enabledS.value && topS.value.invoke() && !blockS.value.invoke()) total += y - p
+                else total = 0f
+                prev = y
+                if (!fired && total > threshold) { fired = true; pullS.value.invoke() }
+            }
         }
-        return Offset.Zero
     }
-}
-
-fun Modifier.pullToSecret(enabled: Boolean, atTop: () -> Boolean, onPull: () -> Unit): Modifier = composed {
-    val threshold = with(LocalDensity.current) { 200.dp.toPx() }
-    val topState = rememberUpdatedState(atTop)
-    val pullState = rememberUpdatedState(onPull)
-    val enabledState = rememberUpdatedState(enabled)
-    val conn = remember(threshold) {
-        PullToSecret(threshold, { val f = topState.value; f() }, { if (enabledState.value) { val f = pullState.value; f() } })
-    }
-    this.nestedScroll(conn)
 }
