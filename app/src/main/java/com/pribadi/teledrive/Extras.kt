@@ -1,6 +1,12 @@
 package com.pribadi.teledrive
 
 import androidx.compose.foundation.layout.*
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.togetherWith
+import androidx.compose.animation.core.tween
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
@@ -45,12 +51,12 @@ enum class PinMode { SET, UNLOCK, REMOVE, VAULT }
 class PinReq(val path: String, val mode: PinMode, val then: String?)
 
 @Composable
-fun PinDialog(title: String, body: String, twoFields: Boolean, error: String?, onDismiss: () -> Unit, onOk: (String) -> Unit) {
+fun PinDialog(title: String, body: String, twoFields: Boolean, error: String?, onDismiss: () -> Unit, onOk: (String) -> Unit, busy: Boolean = false) {
     var pin by remember { mutableStateOf("") }
     var again by remember { mutableStateOf("") }
     val valid = pin.length in 4..8 && pin.all { it.isDigit() } && (!twoFields || pin == again)
     AlertDialog(
-        onDismissRequest = onDismiss,
+        onDismissRequest = { if (!busy) onDismiss() },
         title = { Text(title) },
         text = {
             Column {
@@ -58,21 +64,30 @@ fun PinDialog(title: String, body: String, twoFields: Boolean, error: String?, o
                 Spacer(Modifier.height(12.dp))
                 OutlinedTextField(
                     pin, { pin = it.filter(Char::isDigit).take(8) }, singleLine = true,
-                    label = { Text("PIN") }, visualTransformation = PasswordVisualTransformation(),
+                    label = { Text("PIN") }, enabled = !busy, visualTransformation = PasswordVisualTransformation(),
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword),
                     shape = RoundedCornerShape(14.dp),
                 )
                 if (twoFields) OutlinedTextField(
                     again, { again = it.filter(Char::isDigit).take(8) }, singleLine = true,
-                    label = { Text("Ulangi PIN") }, visualTransformation = PasswordVisualTransformation(),
+                    label = { Text("Ulangi PIN") }, enabled = !busy, visualTransformation = PasswordVisualTransformation(),
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword),
                     shape = RoundedCornerShape(14.dp), modifier = Modifier.padding(top = 8.dp),
                 )
-                if (error != null) Text(error, color = MaterialTheme.colorScheme.error, modifier = Modifier.padding(top = 8.dp))
+                AnimatedVisibility(error != null && !busy) {
+                    Text(error ?: "", color = MaterialTheme.colorScheme.error, modifier = Modifier.padding(top = 8.dp))
+                }
+                AnimatedVisibility(busy) { LinearProgressIndicator(Modifier.fillMaxWidth().padding(top = 12.dp)) }
             }
         },
-        confirmButton = { TextButton(enabled = valid, onClick = { onOk(pin) }) { Text("Lanjut") } },
-        dismissButton = { TextButton(onClick = onDismiss) { Text("Batal") } },
+        confirmButton = {
+            TextButton(enabled = valid && !busy, onClick = { onOk(pin) }) {
+                AnimatedContent(busy, transitionSpec = { fadeIn(tween(150)) togetherWith fadeOut(tween(150)) }, label = "pinBtn") { b ->
+                    if (b) CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp) else Text("Lanjut")
+                }
+            }
+        },
+        dismissButton = { TextButton(enabled = !busy, onClick = onDismiss) { Text("Batal") } },
         containerColor = MaterialTheme.colorScheme.surface,
     )
 }

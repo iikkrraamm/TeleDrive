@@ -1,6 +1,13 @@
 package com.pribadi.teledrive
 
 import android.os.Bundle
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.runtime.key
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.PlayArrow
@@ -255,12 +262,15 @@ fun App(drive: Drive, scope: CoroutineScope, shared: List<Uri>, themeMode: Strin
     val notifPerm = rememberLauncherForActivityResult(RequestPermission()) { }
     var noteDialog by remember { mutableStateOf(false) }
     var editing by remember { mutableStateOf<Entry?>(null) }
+    var lastEditing by remember { mutableStateOf<Entry?>(null) }
+    if (editing != null) lastEditing = editing
     var sessionUnlocked by remember { mutableStateOf(setOf<String>()) }
     var lockVersion by remember { mutableIntStateOf(0) }
     val lockedPaths = remember(lockVersion) { drive.lockedPaths() }
     var pinFor by remember { mutableStateOf<PinReq?>(null) }
     var pinError by remember { mutableStateOf<String?>(null) }
     var vaultOpen by remember { mutableStateOf(false) }
+    var pinBusy by remember { mutableStateOf(false) }
     var activeStore by remember { mutableIntStateOf(drive.activeStore) }
     val lifecycle = LocalLifecycleOwner.current.lifecycle
     DisposableEffect(lifecycle) {
@@ -402,25 +412,19 @@ fun App(drive: Drive, scope: CoroutineScope, shared: List<Uri>, themeMode: Strin
             )
         },
     ) { pad ->
-        if (!ready) {
+        AnimatedContent(
+            targetState = if (!ready) 0 else if (!unlocked) 1 else 2,
+            transitionSpec = { (fadeIn(tween(380)) + slideInVertically(tween(380)) { it / 14 }) togetherWith fadeOut(tween(200)) },
+            modifier = Modifier.fillMaxSize(),
+            label = "stage",
+        ) { stage ->
+        if (stage == 0) {
             Onboarding(pad, drive) { token, chat ->
                 drive.prefs.edit().putString("token", token).putString("chat", chat).apply()
                 ready = true
             }
-        } else if (!unlocked) {
-            var pass by remember { mutableStateOf("") }
-            var again by remember { mutableStateOf("") }
-            Column(Modifier.fillMaxSize().padding(pad).imePadding().verticalScroll(rememberScrollState()).padding(24.dp)) {
-                Text("Kata sandi enkripsi", style = MaterialTheme.typography.headlineMedium)
-                Text("Minimal 10 karakter. Jika lupa, file tidak bisa dipulihkan. Jika sudah pernah dibuat, masukkan yang sama.")
-                OutlinedTextField(pass, { pass = it }, label = { Text("Kata sandi") }, visualTransformation = PasswordVisualTransformation(), singleLine = true)
-                OutlinedTextField(again, { again = it }, label = { Text("Ulangi kata sandi") }, visualTransformation = PasswordVisualTransformation(), singleLine = true)
-                Spacer(Modifier.height(12.dp))
-                Button(enabled = !busy && pass.length >= 10 && pass == again, onClick = {
-                    run("Menyiapkan enkripsi…") { drive.unlock(pass); unlocked = true }
-                }) { Text("Lanjut") }
-                if (busy) LinearProgressIndicator(Modifier.fillMaxWidth())
-            }
+        } else if (stage == 1) {
+            PasswordScreen(pad, busy) { pw -> run("Menyiapkan enkripsi…") { drive.unlock(pw); unlocked = true } }
         } else {
             Explorer(
                 pad = pad, files = files, folder = folder, query = query, progress = progress ?: transfer,
@@ -454,6 +458,7 @@ fun App(drive: Drive, scope: CoroutineScope, shared: List<Uri>, themeMode: Strin
                 ),
             )
         }
+        }
     }
 
     }
@@ -484,7 +489,13 @@ fun App(drive: Drive, scope: CoroutineScope, shared: List<Uri>, themeMode: Strin
         }
     }
 
-    editing?.let { e -> TextEditor(drive, e, onClose = { editing = null }, onChanged = { files = drive.list() }) }
+    AnimatedVisibility(
+        editing != null,
+        enter = fadeIn(tween(240)) + slideInVertically(tween(320, easing = FastOutSlowInEasing)) { it / 8 },
+        exit = fadeOut(tween(180)) + slideOutVertically(tween(260)) { it / 8 },
+    ) {
+        lastEditing?.let { e -> key(e.id) { TextEditor(drive, e, onClose = { editing = null }, onChanged = { files = drive.list() }) } }
+    }
 
     viewing?.let { e ->
         val gallery = (if (query.isBlank()) files.filter { it.folder == folder } else files.filter { it.name.contains(query, ignoreCase = true) })
@@ -566,34 +577,45 @@ fun App(drive: Drive, scope: CoroutineScope, shared: List<Uri>, themeMode: Strin
             },
             twoFields = req.mode == PinMode.SET,
             error = pinError,
+            busy = pinBusy,
             onDismiss = { pinFor = null },
             onOk = { pin ->
                 uiScope.launch {
-                    when (req.mode) {
-                        PinMode.SET -> {
-                            withContext(Dispatchers.IO) { drive.setLock(req.path, pin) }
-                            lockVersion++
-                            pinFor = null
-                        }
-                        PinMode.VAULT -> {
-                            val matched = withContext(Dispatchers.IO) { lockedPaths.filter { drive.checkLock(it, pin) } }
-                            if (matched.isEmpty()) pinError = "PIN salah"
-                            else { sessionUnlocked = sessionUnlocked + matched; vaultOpen = true; pinFor = null }
-                        }
-                        PinMode.UNLOCK, PinMode.REMOVE -> {
-                            val ok = withContext(Dispatchers.IO) { drive.checkLock(req.path, pin) }
-                            if (!ok) pinError = "PIN salah"
-                            else if (req.mode == PinMode.REMOVE) {
-                                withContext(Dispatchers.IO) { drive.removeLock(req.path) }
+                    pinBusy = true
+                    pinError = null
+                    try {
+                        when (req.mode) {
+                            PinMode.SET -> {
+                                withContext(Dispatchers.IO) { drive.setLock(req.path, pin) }
                                 lockVersion++
-                                sessionUnlocked = sessionUnlocked - req.path
                                 pinFor = null
-                            } else {
-                                pinFor = null
-                                sessionUnlocked = sessionUnlocked + req.path
-                                req.then?.let { openFolder(it) }
+                            }
+                            PinMode.VAULT -> {
+                                // PIN diperiksa paralel agar tidak menunggu satu per satu
+                                val matched = coroutineScope {
+                                    lockedPaths.map { p -> async(Dispatchers.Default) { p to drive.checkLock(p, pin) } }
+                                        .awaitAll().filter { it.second }.map { it.first }
+                                }
+                                if (matched.isEmpty()) pinError = "PIN salah"
+                                else { sessionUnlocked = sessionUnlocked + matched; vaultOpen = true; pinFor = null }
+                            }
+                            PinMode.UNLOCK, PinMode.REMOVE -> {
+                                val ok = withContext(Dispatchers.Default) { drive.checkLock(req.path, pin) }
+                                if (!ok) pinError = "PIN salah"
+                                else if (req.mode == PinMode.REMOVE) {
+                                    withContext(Dispatchers.IO) { drive.removeLock(req.path) }
+                                    lockVersion++
+                                    sessionUnlocked = sessionUnlocked - req.path
+                                    pinFor = null
+                                } else {
+                                    pinFor = null
+                                    sessionUnlocked = sessionUnlocked + req.path
+                                    req.then?.let { openFolder(it) }
+                                }
                             }
                         }
+                    } finally {
+                        pinBusy = false
                     }
                 }
             },
