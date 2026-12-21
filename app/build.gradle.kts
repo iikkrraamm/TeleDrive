@@ -6,12 +6,27 @@ plugins {
 android {
     namespace = "com.pribadi.teledrive"
     compileSdk = 35
-    defaultConfig { applicationId = "com.pribadi.teledrive"; minSdk = 26; targetSdk = 35; versionCode = 1; versionName = "1.0" }
+    defaultConfig {
+        applicationId = "com.pribadi.teledrive"; minSdk = 26; targetSdk = 35
+        versionCode = (project.findProperty("versionCode") as String?)?.toIntOrNull() ?: 1
+        versionName = "1.0"
+    }
+    val keystorePath = System.getenv("KEYSTORE_FILE")
+    val hasKeystore = keystorePath != null && File(keystorePath).exists()
+    signingConfigs {
+        if (hasKeystore) create("release") {
+            storeFile = File(keystorePath!!)
+            storePassword = System.getenv("KEYSTORE_PASSWORD")
+            keyAlias = System.getenv("KEY_ALIAS")
+            keyPassword = System.getenv("KEY_PASSWORD")
+        }
+    }
     buildTypes {
         release {
             isMinifyEnabled = true
             proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"))
-            signingConfig = signingConfigs.getByName("debug")
+            // kunci tetap bila Secrets sudah diatur; jika belum, kunci debug sementara
+            signingConfig = signingConfigs.getByName(if (hasKeystore) "release" else "debug")
         }
     }
     buildFeatures { compose = true }
